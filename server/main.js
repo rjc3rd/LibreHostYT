@@ -1,0 +1,449 @@
+// HTTP server: static pages from public/ and a small JSON API under /api/.
+// Listens on 127.0.0.1 only; nginx in front adds HTTPS. No login, so it serves
+// only visitors from private networks (netguard.js) and nginx limits it further.
+import http from 'node:http';
+import { X509Certificate, createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as store from './store.js';
+import * as youtube from './youtube.js';
+import * as library from './library.js';
+import * as settings from './settings.js';
+import * as backup from './backup.js';
+import * as feed from './feed.js';
+import * as images from './images.js';
+import * as starter from './starter.js';
+import * as importer from './importer.js';
+import * as netguard from './netguard.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PUBLIC = path.join(ROOT, 'public');
+const PORT = Number(process.env.PORT || 8080);
+const HOST = process.env.HOST || '127.0.0.1';
+const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+// Fingerprint of this install's code (page files, server files, package.json). An open page
+// compares it with the one it started with and offers a reload when it changed; a restart
+// with the same code keeps the same fingerprint. The version number alone can't tell.
+const BUILD = (() => {
+  const hash = createHash('sha256');
+  const walk = dir => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const f = path.join(dir, e.name);
+      if (e.isDirectory()) walk(f);
+      else if (e.isFile()) hash.update(path.relative(ROOT, f)).update(fs.readFileSync(f));
+    }
+  };
+  try { walk(PUBLIC); walk(path.join(ROOT, 'server')); hash.update(fs.readFileSync(path.join(ROOT, 'package.json'))); } catch { /* still a fingerprint */ }
+  return hash.digest('hex').slice(0, 16);
+})();
+// The install's local certificate authority (public part only) and the names the site
+// certificate covers, written by the installer (installer/librehost-yt-cert.sh).
+// Without them (e.g. a laptop test run) the app shows no HTTPS bar.
+const CA_FILE = process.env.LIBREHOST_YT_CA || '/etc/librehost-yt/ca.crt';
+const CERT_NAMES = process.env.LIBREHOST_YT_CERT_NAMES || '/etc/librehost-yt/cert-names.txt';
+// A second HTTPS port with a certificate of its own: it loads only in a browser that added
+// the local authority (a click-through covers just the main certificate). See install.sh.
+const CHECK_PORT = Number(process.env.LIBREHOST_YT_CHECK_PORT || 8443);
+
+// The names on the certificate (they include any --name), read at most once a minute: the
+// name check runs on every request.
+let namesCache = { at: 0, list: [] };
+function knownNames() {
+  if (Date.now() - namesCache.at > 60000) {
+    let list = [];
+    try { list = fs.readFileSync(CERT_NAMES, 'utf8').split('\n').map(x => x.trim().toLowerCase()).filter(Boolean).slice(0, 50); } catch { /* none */ }
+    namesCache = { at: Date.now(), list };
+  }
+  return namesCache.list;
+}
+
+function httpsInfo() {
+  try {
+    const ca = new X509Certificate(fs.readFileSync(CA_FILE));
+    let names = [];
+    try { names = fs.readFileSync(CERT_NAMES, 'utf8').split('\n').map(x => x.trim()).filter(Boolean).slice(0, 50); } catch { /* shown without them */ }
+    // The name as browsers show it (Node writes a comma in it as "\,").
+    const caName = ((/CN=([^\n]+)/.exec(ca.subject) || [])[1] || 'LibreHost YT Local Certificate Authority').replace(/\\(.)/g, '$1');
+    // The site certificate renews itself 30 days before it ends (installer/librehost-yt-cert.sh).
+    let renewsAt = 0, caRenewedAt = '';
+    try { renewsAt = Date.parse(new X509Certificate(fs.readFileSync(path.join(path.dirname(CA_FILE), 'site.crt'))).validTo) - 30 * 86400000; } catch { /* shown without it */ }
+    try { caRenewedAt = fs.readFileSync(path.join(path.dirname(CA_FILE), 'ca-renewed.txt'), 'utf8').trim().slice(0, 10); } catch { /* never renewed */ }
+    return { available: true, names, fingerprint: ca.fingerprint256, caName, checkPort: CHECK_PORT, renewsAt: renewsAt || 0, caRenewedAt: /^\d{4}-\d{2}-\d{2}$/.test(caRenewedAt) ? caRenewedAt : '' };
+  } catch { return { available: false, names: [] }; }
+}
+
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2' };
+
+// connect-src also names this host's check port, so the page can see whether this browser
+// added the local authority.
+const csp = host => [
+  "default-src 'self'",
+  "img-src 'self' data: https://i.ytimg.com https://*.ggpht.com https://*.googleusercontent.com",
+  "script-src 'self' https://www.youtube.com https://s.ytimg.com",
+  "frame-src https://www.youtube.com https://www.youtube-nocookie.com",
+  "style-src 'self'",
+  `connect-src 'self'${host ? ` https://${host}:${CHECK_PORT}` : ''}`,
+  "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
+].join('; ');
+
+// A host name or IP fit to put in a header (no port, nothing odd).
+const safeHost = h => { const x = String(h || '').replace(/:\d+$/, '').toLowerCase(); return /^(\[[0-9a-f:.]+\]|[a-z0-9.-]{1,253})$/.test(x) ? x : ''; };
+
+const ID = /^UC[\w-]{22}$/;
+const VID = /^[\w-]{11}$/;
+
+function httpError(status, message) { return Object.assign(new Error(message), { status }); }
+
+// ---- shared filters for YouTube-provided lists (Home, Up Next, search) ----
+function filterList(items, { keepWatched = true, keepLive = false, keepUpcoming = false } = {}) {
+  const s = settings.get();
+  const blocked = new Set(library.blocked().map(b => b.id));
+  const words = s.blockedWords.map(w => w.toLowerCase());
+  const hist = library.history();
+  return items.filter(v => {
+    if (v.channelId && blocked.has(v.channelId)) return false;
+    if (!s.showLive && v.live && !keepLive) return false;
+    if (!s.showUpcoming && v.upcoming && !keepUpcoming) return false;
+    if (!s.showMembersOnly && v.members) return false;
+    if (!s.showShorts && v.short) return false;
+    if (words.length && words.some(w => (v.title || '').toLowerCase().includes(w))) return false;
+    if (!keepWatched && hist[v.id] && s.watched === 'hide') return false;
+    return true;
+  }).map(v => { const h = hist[v.id]; return h ? { ...v, watched: true, progress: h.progress } : v; });
+}
+
+function markWatched(items) {
+  const hist = library.history();
+  return items.map(v => (hist[v.id] ? { ...v, watched: true, progress: hist[v.id].progress } : v));
+}
+
+// ---- Home: YouTube's own picks, or a mix of Up Next lists as a fallback ----
+let homeCache = { at: 0, items: [], source: '' };
+
+// Explore pages change slowly; one fetch per topic and region every 15 minutes at most.
+const exploreCache = new Map();
+async function explore(topic, force) {
+  const key = `${topic}:${settings.get().region}`;
+  const hit = exploreCache.get(key);
+  if (!force && hit && Date.now() - hit.at < 15 * 60 * 1000) return hit;
+  const r = { at: Date.now(), sections: await youtube.explore(topic) };
+  exploreCache.set(key, r);
+  return r;
+}
+
+function rememberRelated(id, items) {
+  const rel = store.load('related', {});
+  rel[id] = { at: Date.now(), items: items.slice(0, 20) };
+  const keys = Object.keys(rel).sort((a, b) => rel[b].at - rel[a].at);
+  for (const k of keys.slice(40)) delete rel[k];
+  store.saveSoon('related', rel, 60000);
+}
+
+function homeFallback() {
+  const visitor = store.load('visitor', {});
+  const since = visitor.createdAt || 0;
+  const rel = store.load('related', {});
+  const recent = Object.entries(rel).filter(([, r]) => r.at >= since).sort((a, b) => b[1].at - a[1].at).slice(0, 8);
+  const lists = recent.map(([, r]) => r.items);
+  const out = []; const seen = new Set(recent.map(([id]) => id));
+  for (let i = 0; i < 20; i++) {
+    for (const l of lists) { const v = l[i]; if (v && !seen.has(v.id)) { seen.add(v.id); out.push(v); } }
+  }
+  return out;
+}
+
+async function home(force) {
+  if (!force && Date.now() - homeCache.at < 10 * 60 * 1000 && homeCache.items.length) return homeCache;
+  let items = [], source = 'youtube';
+  try { items = await youtube.homeFeed(); } catch (err) { console.error(`home: ${err.message}`); }
+  if (!items.length) { items = homeFallback(); source = items.length ? 'mix' : 'empty'; }
+  homeCache = { at: Date.now(), items, source };
+  return homeCache;
+}
+
+// ---- API ----
+async function api(req, url, body) {
+  const p = url.pathname.replace(/^\/api/, '');
+  const q = url.searchParams;
+  const m = req.method;
+  let match;
+
+  if (m === 'GET' && p === '/build') return { version: VERSION, build: BUILD }; // tiny: open pages ask now and then
+  if (m === 'GET' && p === '/state') {
+    return { version: VERSION, build: BUILD, settings: settings.get(), fresh: settings.isFresh(), subscriptions: library.subscriptions(), groups: library.groups(),
+      blocked: library.blocked(), feed: feed.status(), savedIds: library.saved().map(s => s.id),
+      starter: starter.stillSubscribed().length, https: httpsInfo(), damaged: store.damaged };
+  }
+  if (m === 'GET' && p === '/feed') return { items: feed.build(), status: feed.status() };
+  if (m === 'POST' && p === '/feed/refresh') return feed.refreshAll();
+  if (m === 'GET' && p === '/feed/status') return feed.status();
+
+  if (m === 'GET' && p === '/home') {
+    const h = await home(q.get('force') === '1');
+    return { items: filterList(h.items, { keepWatched: false }), source: h.source, at: h.at };
+  }
+  if (m === 'GET' && (match = /^\/explore\/(news|sports|live|music)$/.exec(p))) {
+    // Explore's Live tab exists to show live streams, so the live and upcoming switches
+    // don't empty it (the other tabs follow them); blocked channels, words, Shorts and
+    // members-only always apply.
+    const live = match[1] === 'live';
+    const r = await explore(match[1], q.get('force') === '1');
+    const sections = r.sections.map(x => ({ ...x, videos: filterList(x.videos, { keepLive: live, keepUpcoming: live }) }))
+      .filter(x => x.videos.length || x.playlists.length);
+    return { sections, at: r.at };
+  }
+  if (m === 'POST' && p === '/home/reset') {
+    await youtube.resetVisitor();
+    homeCache = { at: 0, items: [], source: '' };
+    return { ok: true };
+  }
+
+  if (m === 'GET' && (match = /^\/watch\/([\w-]{11})$/.exec(p))) {
+    const w = await youtube.watch(match[1]);
+    rememberRelated(w.id, w.related);
+    if (w.channelId) library.updateChannelInfo(w.channelId, { name: w.channelName, avatar: w.avatar });
+    const h = library.history()[w.id];
+    return { ...w, related: filterList(w.related), progress: h?.progress || 0, watched: !!h };
+  }
+  if (m === 'GET' && (match = /^\/comments\/([\w-]{11})$/.exec(p))) return youtube.comments(match[1], q.get('sort') === 'new' ? 'new' : 'top');
+  if (m === 'GET' && p === '/comments-more') return youtube.commentsMore(q.get('h') || '');
+  if (m === 'GET' && p === '/replies') return youtube.replies(q.get('h') || '');
+
+  if (m === 'GET' && p === '/search') {
+    const term = (q.get('q') || '').trim().slice(0, 200);
+    if (!term) return { items: [], more: null };
+    if (settings.get().rememberSearches) library.rememberSearch(term);
+    const r = await youtube.search(term);
+    return { items: filterList(r.items), more: r.more };
+  }
+  if (m === 'GET' && p === '/suggest') {
+    const term = (q.get('q') || '').trim().slice(0, 100);
+    if (!term || !settings.get().searchSuggestions) return { items: [] };
+    try { return { items: await youtube.suggest(term) }; } catch { return { items: [] }; } // optional: fail quietly
+  }
+  if (m === 'GET' && p === '/searches') return { items: settings.get().rememberSearches ? library.searches().slice(0, 10) : [] };
+  if (m === 'POST' && p === '/searches/remove') return { items: library.forgetSearch(String(body.q || '')).slice(0, 10) };
+  if (m === 'POST' && p === '/searches/clear') return { items: library.clearSearches() };
+  if (m === 'GET' && p === '/search-more') { const r = await youtube.searchMore(q.get('h') || ''); return { items: filterList(r.items), more: r.more }; }
+
+  if (m === 'GET' && (match = /^\/channel\/(UC[\w-]{22})$/.exec(p))) {
+    const c = await youtube.channelPage(match[1]);
+    library.updateChannelInfo(c.id, { name: c.name, avatar: c.avatar });
+    const hist = library.history();
+    return { ...c, videos: c.videos.map(v => ({ ...v, channelId: c.id, channelName: c.name, ...(hist[v.id] ? { watched: true, progress: hist[v.id].progress } : {}) })) };
+  }
+  if (m === 'GET' && p === '/playlist') {
+    const list = q.get('list') || '';
+    if (!/^[\w-]{10,64}$/.test(list)) throw httpError(400, 'That is not a valid playlist ID.');
+    // Opened on purpose, like a channel page: nothing is filtered out, watched ones are marked.
+    const r = await youtube.playlist(list);
+    return { ...r, videos: markWatched(r.videos.map(v => ({ ...v, channelId: v.channelId || r.channelId, channelName: v.channelName || r.channelName }))) };
+  }
+  if (m === 'GET' && p === '/playlist-more') { const r = await youtube.playlistMore(q.get('h') || ''); return { ...r, videos: markWatched(r.videos) }; }
+  if (m === 'GET' && p === '/channel-tab') {
+    const id = q.get('id') || '';
+    if (!ID.test(id)) throw httpError(400, 'That is not a valid channel ID.');
+    const r = await youtube.channelTab(id, q.get('tab') || '', q.get('from') || '');
+    if (r.playlists || r.posts) return r;
+    if (r.channels) {
+      const blocked = new Set(library.blocked().map(b => b.id));
+      return { channels: r.channels.filter(x => !blocked.has(x.id)) };
+    }
+    const hist = library.history();
+    return { ...r, videos: r.videos.map(v => (hist[v.id] ? { ...v, watched: true, progress: hist[v.id].progress } : v)) };
+  }
+  if (m === 'GET' && p === '/channel-sorted') {
+    const id = q.get('id') || '';
+    if (!ID.test(id)) throw httpError(400, 'That is not a valid channel ID.');
+    const r = await youtube.channelSorted(id, q.get('sort') || '', q.get('from') || '');
+    const hist = library.history();
+    return { ...r, videos: r.videos.map(v => (hist[v.id] ? { ...v, watched: true, progress: hist[v.id].progress } : v)) };
+  }
+  if (m === 'GET' && p === '/channel-more') {
+    const r = await youtube.channelMore(q.get('h') || '');
+    const hist = library.history();
+    return { ...r, videos: r.videos.map(v => (hist[v.id] ? { ...v, watched: true, progress: hist[v.id].progress } : v)) };
+  }
+
+  if (m === 'POST' && p === '/subscribe') {
+    if (!ID.test(body.id)) throw httpError(400, 'That is not a valid channel ID.');
+    const list = library.subscribe(body);
+    feed.checkChannel(body.id).catch(() => {});
+    return { subscriptions: list };
+  }
+  if (m === 'POST' && p === '/unsubscribe') { const list = library.unsubscribe(body.id); feed.forget(body.id); return { subscriptions: list }; }
+
+  // Groups
+  if (m === 'POST' && p === '/groups/add') { const group = library.addGroup(body.name); return { group, groups: library.groups() }; }
+  if (m === 'POST' && p === '/groups/rename') return { groups: library.renameGroup(String(body.id || ''), body.name) };
+  if (m === 'POST' && p === '/groups/delete') {
+    const removed = library.deleteGroup(String(body.id || ''));
+    const pick = settings.get().groupPick;
+    if (pick.includes(removed.group.id)) settings.update({ groupPick: pick.filter(x => x !== removed.group.id) });
+    return { removed, groups: library.groups(), subscriptions: library.subscriptions(), settings: settings.get() };
+  }
+  if (m === 'POST' && p === '/groups/undelete') { library.undeleteGroup(body); return { groups: library.groups(), subscriptions: library.subscriptions() }; }
+  if (m === 'POST' && p === '/groups/assign') return { subscriptions: library.assignGroups(body.channels, String(body.mode || ''), body.groups) };
+  if (m === 'POST' && p === '/block') return { blocked: library.block(body) };
+  if (m === 'POST' && p === '/unblock') return { blocked: library.unblock(body.id) };
+
+  if (m === 'POST' && p === '/progress') {
+    if (!VID.test(body.id)) throw httpError(400, 'That is not a valid video ID.');
+    return { entry: library.recordProgress(body, settings.get().rememberHistory) };
+  }
+  if (m === 'POST' && p === '/watched') { library.setWatched(body.id, !!body.watched, body); return { ok: true }; }
+  if (m === 'GET' && p === '/history') {
+    const list = Object.values(library.history()).sort((a, b) => b.watchedAt - a.watchedAt);
+    return { items: list.map(h => ({ ...h, thumb: `https://i.ytimg.com/vi/${h.id}/mqdefault.jpg` })) };
+  }
+  if (m === 'POST' && p === '/history/forget') { library.forget(body.id); return { ok: true }; }
+  if (m === 'POST' && p === '/history/clear') { library.clearHistory(); return { ok: true }; }
+
+  if (m === 'GET' && p === '/saved') return { items: library.saved() };
+  if (m === 'POST' && p === '/saved/toggle') return library.toggleSaved(body);
+
+  if (m === 'POST' && p === '/settings') {
+    const before = settings.get().region;
+    const next = settings.update(body);
+    if (body && 'rememberSearches' in body && !next.rememberSearches) library.clearSearches();
+    if (next.region !== before) youtube.resetClient();
+    return { settings: next };
+  }
+
+  if (m === 'GET' && p === '/export') {
+    const part = q.get('part') || 'all';
+    return part === 'all' ? backup.exportAll(VERSION) : backup.exportPart(part, VERSION);
+  }
+  // Import from other apps (FreeTube, NewPipe, Google Takeout): the file comes as base64.
+  if (m === 'POST' && (p === '/restore/import/preview' || p === '/restore/import')) {
+    const buf = Buffer.from(String(body.data || ''), 'base64');
+    let r;
+    // Any file it can't make sense of gets a plain answer, never the YouTube message.
+    try { r = importer.parse(String(body.name || ''), buf); }
+    catch (err) { throw err.status ? err : httpError(400, 'This app cannot read that file. It reads exports from FreeTube, NewPipe and Google Takeout.'); }
+    if (p === '/restore/import/preview') return { ...importer.preview(r), starter: starter.stillSubscribed().length };
+    const copy = backup.safetyCopy('import', VERSION);
+    const before = importer.preview(r);
+    if (body.removeStarter && r.subscriptions.length) starter.removeAll();
+    importer.apply(r);
+    return { ok: true, copy, imported: before, subscriptions: library.subscriptions() };
+  }
+  if (m === 'POST' && p === '/restore/preview') return backup.preview(body.data);
+  if (m === 'POST' && p === '/restore') return backup.restore(body.data, body.mode === 'replace' ? 'replace' : 'merge', VERSION);
+  if (m === 'POST' && p === '/subscriptions/remove-all') return backup.removeAllSubscriptions(VERSION);
+  if (m === 'POST' && p === '/subscriptions/undo-remove-all') return backup.undoRemoveAll();
+  throw httpError(404, 'The app does not know that request.');
+}
+
+// ---- static files ----
+function sendFile(res, file, cache) {
+  const type = TYPES[path.extname(file)] || 'application/octet-stream';
+  res.writeHead(200, { 'Content-Type': type, 'Cache-Control': cache });
+  fs.createReadStream(file).pipe(res);
+}
+
+function serveStatic(req, res, url) {
+  let rel;
+  try { rel = decodeURIComponent(url.pathname); } catch { throw httpError(400, 'That address is not valid.'); }
+  if (rel.includes('\0')) return false;
+  const file = path.normalize(path.join(PUBLIC, rel));
+  if (file.startsWith(PUBLIC + path.sep) && fs.existsSync(file) && fs.statSync(file).isFile()) {
+    sendFile(res, file, 'no-cache');
+    return true;
+  }
+  // App routes all load the same page; the browser script draws the view.
+  if (/^\/(|home|explore|watch|playlist|channel\/UC[\w-]{22}|channels|history|saved|search|settings|certificate)$/.test(url.pathname)) {
+    sendFile(res, path.join(PUBLIC, 'index.html'), 'no-cache');
+    return true;
+  }
+  return false;
+}
+
+// Too large: the rest is read and thrown away, then a clear answer goes back (before, the
+// connection was cut and the browser could only say "Failed to fetch").
+function readBody(req, limit = 1e6) {
+  return new Promise((resolve, reject) => {
+    let size = 0, chunks = [];
+    req.on('data', c => { size += c.length; if (size > limit) chunks = null; else chunks?.push(c); });
+    req.on('end', () => {
+      if (!chunks) return reject(httpError(413, `That is too large for the app (the limit is about ${Math.floor(limit / 1e6)} MB).`));
+      if (!chunks.length) return resolve({});
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { reject(httpError(400, 'The request was not valid JSON.')); }
+    });
+    req.on('error', reject);
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://local');
+  // Health check for the installer and deploy script: answers anyone, tells nothing private.
+  if (url.pathname === '/healthz') {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
+    res.end(JSON.stringify({ ok: true, app: 'librehost-yt', version: VERSION, localOnly: !netguard.publicAddress() }));
+    return;
+  }
+  const gate = netguard.allowed(req);
+  const hostName = req.headers['x-forwarded-host'] || req.headers.host;
+  if (gate.ok && !netguard.hostAllowed(hostName, knownNames())) Object.assign(gate, { ok: false, why: 'name' });
+  if (!gate.ok) {
+    res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(req.method === 'HEAD' ? undefined : netguard.refusalPage(gate.why, hostName));
+    return;
+  }
+  res.setHeader('Content-Security-Policy', csp(safeHost(req.headers['x-forwarded-host'] || req.headers.host)));
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  try {
+    if (url.pathname.startsWith('/api/')) {
+      let body = {};
+      if (req.method === 'POST') {
+        // Only this app's own pages may change things.
+        const origin = req.headers.origin;
+        const host = req.headers['x-forwarded-host'] || req.headers.host;
+        let originHost = '';
+        try { originHost = origin ? new URL(origin).host : ''; } catch { /* "null" or junk: refused below */ }
+        if (origin && originHost !== host) throw httpError(403, 'Changes can only come from this app’s own pages.');
+        if (!/^application\/json/.test(req.headers['content-type'] || '')) throw httpError(415, 'The app only accepts JSON here.');
+        // A restored copy can be several MB (history); everything else is small.
+        body = await readBody(req, url.pathname.startsWith('/api/restore') ? 40e6 : 1e6);
+      } else if (req.method !== 'GET') throw httpError(405, 'That kind of request is not allowed here.');
+      const out = await api(req, url, body);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(out));
+      return;
+    }
+    if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/img/')) { await images.serve(req, res, url); return; }
+    // The local certificate authority, public part only, for "Want Not secure gone?".
+    if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/certificate.crt') {
+      if (!httpsInfo().available) throw httpError(404, 'This install has no certificate authority of its own.');
+      res.writeHead(200, { 'Content-Type': 'application/x-x509-ca-cert', 'Content-Disposition': 'attachment; filename="librehost-yt-local-ca.crt"', 'Cache-Control': 'no-cache' });
+      fs.createReadStream(CA_FILE).pipe(res);
+      return;
+    }
+    if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/favicon.ico') { sendFile(res, path.join(PUBLIC, 'assets', 'icon.svg'), 'max-age=86400'); return; }
+    if ((req.method === 'GET' || req.method === 'HEAD') && serveStatic(req, res, url)) return;
+    throw httpError(404, 'There is nothing at that address.');
+  } catch (err) {
+    const status = err.status || 502;
+    if (status >= 500) console.error(`${req.method} ${url.pathname}: ${err.stack || err.message}`);
+    if (!res.headersSent) res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ error: status >= 500 && !err.status ? 'YouTube did not answer as expected. Try again in a moment.' : err.message }));
+  }
+});
+
+netguard.start();
+const firstRun = starter.addIfFresh();
+// Read every data file now, so a damaged one is known (and reported) from the first page,
+// not only once something happens to need it. Same empty values the modules use.
+for (const [name, empty] of [['subscriptions', []], ['groups', []], ['blocked', []], ['saved', []], ['searches', []],
+  ['history', {}], ['settings', {}], ['feed', { channels: {} }], ['related', {}], ['visitor', {}]]) store.load(name, empty);
+server.listen(PORT, HOST, () => {
+  console.log(`librehost-yt ${VERSION} on http://${HOST}:${PORT} (data: ${store.DATA_DIR})`);
+  if (firstRun) { console.log(`first run: added the ${starter.STARTER.length} starter channels`); starter.checkNow().finally(() => feed.start()); }
+  else feed.start();
+});
+
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { store.flushAll(); process.exit(0); });
