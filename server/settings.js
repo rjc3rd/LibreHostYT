@@ -60,10 +60,11 @@ export const DEFAULTS = {
   groupsShowUnassigned: true, // channels with no group show in every group
   groupsOnCards: true,        // the group tag under views and age on Subscriptions cards
   groupPick: [],              // what Subscriptions shows: [] = All, else group ids and/or 'unassigned'
+  groupsUnassignedAt: 0,      // where Unassigned sits among the groups in that row (0 = first, -1 = last)
 };
 
 const LIMITS = {
-  refreshMinutes: [30, 720], perChannel: [1, 30], maxAgeDays: [0, 365],
+  refreshMinutes: [30, 720], perChannel: [1, 30], maxAgeDays: [0, 365], groupsUnassignedAt: [-1, 100],
 };
 const CHOICES = {
   theme: ['system', 'dark', 'light'], palette: ['libre', 'violet', 'ocean', 'forest', 'ember'], landing: ['subscriptions', 'home'], viewType: ['grid', 'list'], cardSize: ['smaller', 'default', 'bigger', 'biggest'],

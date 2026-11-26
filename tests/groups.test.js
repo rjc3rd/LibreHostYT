@@ -77,3 +77,20 @@ test('backups carry groups; merge adds missing groups and renames clashes', () =
   backup.restore(file, 'replace', 'test');
   assert.deepEqual(library.groups().map(g => g.id), ['gzzz1', 'gzzz2']);
 });
+
+test('group order: saved as given, unknown ids ignored, missing groups kept at the end', () => {
+  const ids = library.groups().map(g => g.id);
+  assert.ok(ids.length >= 2);
+  const rev = [...ids].reverse();
+  assert.deepEqual(library.orderGroups([...rev, 'gnope', 42]).map(g => g.id), rev);
+  assert.deepEqual(library.orderGroups([ids[1]]).map(g => g.id), [ids[1], ...rev.filter(x => x !== ids[1])]);
+  assert.equal(library.orderGroups('junk').length, ids.length);
+});
+
+test('Unassigned position: a number from -1 (last) up, default 0', () => {
+  assert.equal(settings.get().groupsUnassignedAt, 0);
+  assert.equal(settings.update({ groupsUnassignedAt: 3 }).groupsUnassignedAt, 3);
+  assert.equal(settings.update({ groupsUnassignedAt: -1 }).groupsUnassignedAt, -1);
+  assert.equal(settings.update({ groupsUnassignedAt: -9 }).groupsUnassignedAt, -1);
+  assert.equal(settings.update({ groupsUnassignedAt: 'x' }).groupsUnassignedAt, -1);
+});

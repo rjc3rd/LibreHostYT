@@ -285,6 +285,14 @@ async function api(req, url, body) {
     return { removed, groups: library.groups(), subscriptions: library.subscriptions(), settings: settings.get() };
   }
   if (m === 'POST' && p === '/groups/undelete') { library.undeleteGroup(body); return { groups: library.groups(), subscriptions: library.subscriptions() }; }
+  // body.order: 'unassigned' and group ids in the new order (Unassigned's place is a setting).
+  if (m === 'POST' && p === '/groups/order') {
+    const order = Array.isArray(body.order) ? body.order.filter(x => typeof x === 'string') : [];
+    const list = library.orderGroups(order.filter(x => x !== 'unassigned'));
+    const at = order.indexOf('unassigned');
+    const st = at < 0 ? settings.get() : settings.update({ groupsUnassignedAt: at >= list.length ? -1 : at });
+    return { groups: list, settings: st };
+  }
   if (m === 'POST' && p === '/groups/assign') return { subscriptions: library.assignGroups(body.channels, String(body.mode || ''), body.groups) };
   if (m === 'POST' && p === '/block') return { blocked: library.block(body) };
   if (m === 'POST' && p === '/unblock') return { blocked: library.unblock(body.id) };

@@ -31,7 +31,10 @@ affiliated with YouTube or Google.
   words, and a switch for nearly every detail on the page.
 - **Groups (optional):** sort your channels into groups such as camping, garage or
   news, and pick which ones Subscriptions shows. A channel can be in several
-  groups; tick boxes to see several at once. Off by default.
+  groups; tick boxes to see several at once. Drag the groups into the order you
+  like; those that don't fit on one line wait behind a "…" button. While a
+  video plays, you can change its channel's group right below the player. Off
+  by default.
 - **Bring your subscriptions:** imports from FreeTube, NewPipe and Google Takeout.
 
 > **DO NOT PUT THIS ON THE OPEN INTERNET.** LibreHost YT has no login. On a public
@@ -139,8 +142,8 @@ ssh you@<VM's IP>
 Then download LibreHost YT, unpack it and run the installer, all on the machine:
 
 ```
-wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v0.3.0.tar.gz
-tar -xzf v0.3.0.tar.gz && cd LibreHostYT-0.3.0
+wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v0.3.1.tar.gz
+tar -xzf v0.3.1.tar.gz && cd LibreHostYT-0.3.1
 sudo bash install.sh
 ```
 

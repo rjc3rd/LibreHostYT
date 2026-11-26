@@ -35,6 +35,7 @@ const PATHS = {
   forward: 'M9 5l7 7-7 7',
   refresh: 'M20 11a8 8 0 0 0-14.5-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20v-4h-4',
   more: 'M12 5.5h.01M12 12h.01M12 18.5h.01',
+  moreH: 'M5.5 12h.01M12 12h.01M18.5 12h.01',
   external: 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
   newTab: 'M8 8V4.5h11.5V16H16M4.5 8H16v11.5H4.5z',
   link: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1',
@@ -357,6 +358,7 @@ async function toggleSubscribe(c, btn) {
   drawRail();
   markSubscribed();
   if (btn) setSubBtn(btn, c);
+  document.dispatchEvent(new CustomEvent('subs-changed', { detail: c.id }));
 }
 
 function setSubBtn(btn, c) {
@@ -447,7 +449,7 @@ function groupMenu(c, at, btn) {
     const addNew = async () => {
       const name = newInput.value.trim(); if (!name) return;
       try {
-        const r = await api('/groups/add', { name }); S.groups = r.groups;
+        const r = await api('/groups/add', { name }); S.groups = r.groups; groupsListChanged();
         await setChannelGroups(c, [...groupsOf(c.id), r.group.id], groupsOf(c.id));
         draw();
       } catch (err) { toast(err.message); }
@@ -477,37 +479,282 @@ async function savePick(next) {
   try { await saveSetting({ groupPick: next }); } catch { toast('Your choice of groups could not be saved.'); }
 }
 
-// The row across the top of Subscriptions: All · groups · Unassigned · + Add group.
+// The order of the row: Unassigned and the groups, as the owner arranged them (Nov 26).
+// All is always first and Add group always last; neither is part of the order.
+function rowOrder() {
+  const keys = S.groups.map(g => g.id);
+  const at = Number(S.settings.groupsUnassignedAt ?? 0);
+  keys.splice(at < 0 || at > keys.length ? keys.length : at, 0, 'unassigned');
+  return keys;
+}
+const keyLabel = key => key === 'unassigned' ? 'Unassigned' : groupName(key);
+// Tells every open page that the list of groups changed (a group was made, renamed or moved).
+const groupsListChanged = () => document.dispatchEvent(new CustomEvent('groups-list'));
+
+// Put a new order in place on this page only (saveOrder also saves it on the server).
+function applyOrder(keys) {
+  const byId = new Map(S.groups.map(g => [g.id, g]));
+  S.groups = [...keys.filter(k => byId.has(k)).map(k => byId.get(k)), ...S.groups.filter(g => !keys.includes(g.id))];
+  const at = keys.indexOf('unassigned');
+  S.settings.groupsUnassignedAt = at < 0 ? S.settings.groupsUnassignedAt : at >= S.groups.length ? -1 : at;
+}
+// Save a new order; the row and the menu redraw at once and go back if saving fails.
+async function saveOrder(keys, { undoFrom, prev } = {}) {
+  const before = prev || { groups: S.groups, at: S.settings.groupsUnassignedAt };
+  applyOrder(keys);
+  groupsListChanged();
+  try {
+    const r = await api('/groups/order', { order: keys });
+    S.groups = r.groups; S.settings = r.settings;
+    if (undoFrom) toast('Your groups are sorted A–Z.', { label: 'Undo', run: () => saveOrder(undoFrom) });
+  } catch {
+    S.groups = before.groups; S.settings.groupsUnassignedAt = before.at;
+    groupsListChanged();
+    toast('The new order could not be saved. Please try again.');
+  }
+}
+function sortGroupsAZ() {
+  const keys = rowOrder();
+  const sorted = [...S.groups].sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base', numeric: true })).map(g => g.id);
+  // Unassigned keeps its place; only the groups around it are sorted.
+  const at = keys.indexOf('unassigned');
+  sorted.splice(at, 0, 'unassigned');
+  if (sorted.join() === keys.join()) { toast('Your groups are already in A–Z order.'); return; }
+  saveOrder(sorted, { undoFrom: keys });
+}
+
+// The row across the top of Subscriptions: All · Unassigned and the groups in your order ·
+// "…" · Add group. Groups that do not fit on one line go into the "…" menu (owner, Nov 26).
 // Click a name = only that one; click its box = add it to (or take it from) what's shown.
+// Drag a pill (in the row or in the menu) to move it; Alt and the arrow keys do the same.
 function groupPicker() {
   const row = h('div', { class: 'gpick', role: 'group', 'aria-label': 'Groups to show' });
-  const draw = () => {
-    const pick = pickNow();
-    const chip = (key, label) => {
-      const on = pick.includes(key);
-      return h('span', { class: `gchip${on ? ' on' : ''}${key === 'unassigned' ? ' un' : ''}` },
-        h('button', { class: 'box', role: 'checkbox', 'aria-checked': String(on), 'aria-label': `${on ? 'Stop showing' : 'Also show'} ${label}`, title: on ? `Stop showing ${label}` : `Also show ${label}`,
-          onclick: () => savePick(on ? pick.filter(x => x !== key) : [...pick, key]) }, on ? icon('check') : null),
-        // Picking one group by its name also ticks Unassigned (Settings switch, on by default), so
-        // channels that have not been sorted yet stay in sight until the box is unticked.
-        h('button', { class: 'name', title: `Show only ${label}`, onclick: () => savePick(key !== 'unassigned' && S.settings.groupsShowUnassigned ? [key, 'unassigned'] : [key]) }, label));
-    };
-    const adding = h('form', { class: 'gadd', hidden: true, onsubmit: async e => {
-      e.preventDefault();
-      const name = adding.firstChild.value.trim(); if (!name) return;
-      try { S.groups = (await api('/groups/add', { name })).groups; draw(); toast(`The group “${name}” was added. You can add channels to it with the tag under each video or on the Channels page.`); }
-      catch (err) { toast(err.message); }
-    } }, h('input', { class: 'input', maxlength: 50, placeholder: 'Group name', 'aria-label': 'New group name', onkeydown: e => { if (e.key === 'Escape') draw(); } }),
-      h('button', { class: 'btn', type: 'submit' }, 'Add'));
-    const addBtn = h('button', { class: 'gchip add', onclick: () => { addBtn.hidden = true; adding.hidden = false; adding.firstChild.focus(); } }, icon('plus'), 'Add group');
-    put(row,
-      h('button', { class: `gchip all${pick.length ? '' : ' on'}`, 'aria-pressed': String(!pick.length), onclick: () => savePick([]) }, 'All'),
-      chip('unassigned', 'Unassigned'),
-      S.groups.map(g => chip(g.id, g.name)),
-      addBtn, adding);
+  let menuEl = null, hidden = [], focusKey = null;
+
+  const moveBy = (key, step) => {
+    const keys = rowOrder(), i = keys.indexOf(key), j = i + step;
+    if (i < 0 || j < 0 || j >= keys.length) return;
+    keys.splice(i, 1); keys.splice(j, 0, key);
+    focusKey = key; saveOrder(keys);
   };
+  const pickParts = (key, label) => {
+    const pick = pickNow(), on = pick.includes(key);
+    const box = h('button', { class: 'box', role: 'checkbox', 'aria-checked': String(on), 'aria-label': `${on ? 'Stop showing' : 'Also show'} ${label}`, title: on ? `Stop showing ${label}` : `Also show ${label}`,
+      onclick: () => savePick(on ? pick.filter(x => x !== key) : [...pick, key]) }, on ? icon('check') : null);
+    // Picking one group by its name also ticks Unassigned (Settings switch, on by default), so
+    // channels that have not been sorted yet stay in sight until the box is unticked.
+    const name = h('button', { class: 'name', title: `Show only ${label}. Drag to move it.`, dataset: { key },
+      onclick: () => savePick(key !== 'unassigned' && S.settings.groupsShowUnassigned ? [key, 'unassigned'] : [key]),
+      onkeydown: e => {
+        if (!e.altKey) return;
+        const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
+        if (step) { e.preventDefault(); moveBy(key, step); }
+      } }, label);
+    return { on, box, name };
+  };
+  const chip = key => {
+    const label = keyLabel(key), p = pickParts(key, label);
+    const el = h('span', { class: `gchip${p.on ? ' on' : ''}${key === 'unassigned' ? ' un' : ''}`, dataset: { key } }, p.box, p.name);
+    draggable(el, key);
+    return el;
+  };
+
+  const moreBtn = h('button', { class: 'gchip more', 'aria-haspopup': 'menu', 'aria-expanded': 'false', hidden: true,
+    onclick: e => { e.stopPropagation(); if (menuEl && openMenu?.el === menuEl) closeMenu(); else openMore(); } }, icon('moreH'));
+  const openMore = () => {
+    closeMenu();
+    menuEl = h('div', { class: 'menu gmenu gover', role: 'menu', 'aria-label': 'More groups' },
+      h('div', { class: 'gm-head' }, h('span', {}, 'More groups'),
+        h('button', { class: 'gm-x', type: 'button', 'aria-label': 'Close', title: 'Close', onclick: e => { e.stopPropagation(); closeMenu(); } }, icon('x'))),
+      h('div', { class: 'gm-list' }, hidden.map(key => {
+        const label = keyLabel(key), p = pickParts(key, label);
+        const el = h('div', { class: `gm-row${p.on ? ' on' : ''}${key === 'unassigned' ? ' un' : ''}`, dataset: { key } }, p.box, p.name);
+        draggable(el, key);
+        return el;
+      })),
+      h('p', { class: 'gm-hint' }, 'Drag a group into the row above to keep it in sight, or drag one here from the row.'),
+      h('hr'),
+      h('button', { role: 'menuitem', type: 'button', onclick: e => { e.stopPropagation(); closeMenu(); sortGroupsAZ(); } }, icon('sort'), 'Sort groups A–Z'));
+    const r = moreBtn.getBoundingClientRect();
+    placeMenu(menuEl, { x: r.right - 260, y: r.bottom + 4, top: r.top }, moreBtn);
+    openMenu = { el: menuEl, btn: moreBtn };
+    moreBtn.setAttribute('aria-expanded', 'true');
+  };
+
+  const adding = h('form', { class: 'gadd', hidden: true, onsubmit: async e => {
+    e.preventDefault();
+    const name = adding.firstChild.value.trim(); if (!name) return;
+    try { S.groups = (await api('/groups/add', { name })).groups; groupsListChanged(); toast(`The group “${name}” was added. You can add channels to it with the tag under each video or on the Channels page.`); }
+    catch (err) { toast(err.message); }
+  } }, h('input', { class: 'input', maxlength: 50, placeholder: 'Group name', 'aria-label': 'New group name', onkeydown: e => { if (e.key === 'Escape') draw(); } }),
+    h('button', { class: 'btn', type: 'submit' }, 'Add'));
+  const addBtn = h('button', { class: 'gchip add', title: 'Add a group', 'aria-label': 'Add group', onclick: () => { addBtn.hidden = true; adding.hidden = false; fit(); adding.firstChild.focus(); } },
+    icon('plus'), h('span', { class: 'lbl' }, 'Add group'));
+  const allBtn = h('button', { class: 'gchip all' }, 'All');
+  allBtn.addEventListener('click', () => savePick([]));
+
+  // Show the pills in order until the line is full; the rest go into "…".
+  function fit() {
+    const chips = [...row.querySelectorAll(':scope > .gchip[data-key]')];
+    chips.forEach(c => { c.hidden = false; });
+    moreBtn.hidden = true;
+    const gap = parseFloat(getComputedStyle(row).columnGap) || 8;
+    const tail = el => el.hidden ? 0 : el.offsetWidth + gap;
+    const room = row.clientWidth - allBtn.offsetWidth - tail(addBtn) - tail(adding);
+    const widths = chips.map(c => c.offsetWidth + gap);
+    let used = widths.reduce((a, b) => a + b, 0), n = chips.length;
+    if (used > room) {
+      moreBtn.hidden = false;
+      const left = room - moreBtn.offsetWidth - gap;
+      used = 0; n = 0;
+      while (n < chips.length && used + widths[n] <= left) used += widths[n++];
+    }
+    chips.forEach((c, i) => { c.hidden = i >= n; });
+    hidden = chips.slice(n).map(c => c.dataset.key);
+    const pick = pickNow(), lit = hidden.filter(k => pick.includes(k)).length;
+    moreBtn.classList.toggle('on', lit > 0);
+    put(moreBtn, icon('moreH'), lit ? h('span', { class: 'cnt' }, `${lit}`) : null);
+    const words = `${hidden.length} more group${hidden.length === 1 ? '' : 's'}${lit ? `, ${lit} of them picked` : ''}`;
+    moreBtn.title = words; moreBtn.setAttribute('aria-label', `${words}. Show them`);
+  }
+
+  function draw() {
+    const wasOpen = menuEl && openMenu?.el === menuEl;
+    if (wasOpen) closeMenu();
+    const pick = pickNow();
+    allBtn.className = `gchip all${pick.length ? '' : ' on'}`;
+    allBtn.setAttribute('aria-pressed', String(!pick.length));
+    addBtn.hidden = false; adding.hidden = true; adding.firstChild.value = '';
+    put(row, allBtn, rowOrder().map(chip), moreBtn, addBtn, adding);
+    fit();
+    if (wasOpen && hidden.length) openMore();
+    if (focusKey) { (menuEl?.isConnected ? menuEl : row).querySelector(`.name[data-key="${CSS.escape(focusKey)}"]`)?.focus(); focusKey = null; }
+  }
+
+  // ---- dragging, with a mouse or a finger (a finger holds still for a moment first) ----
+  let drag = null, suppressClick = false;
+  const line = h('div', { class: 'gdrop', hidden: true });
+  function draggable(el, key) {
+    el.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || drag) return;
+      const start = { x: e.clientX, y: e.clientY };
+      const touch = e.pointerType !== 'mouse';
+      let timer = touch ? setTimeout(() => begin(e), 350) : null;
+      const move = ev => {
+        if (drag) return;
+        const far = Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 6;
+        if (touch && far) stop(); // the finger is scrolling the page
+        else if (!touch && far) begin(ev);
+      };
+      const stop = () => { clearTimeout(timer); document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', stop); document.removeEventListener('pointercancel', stop); };
+      const begin = ev => { stop(); startDrag(el, key, ev); };
+      document.addEventListener('pointermove', move);
+      document.addEventListener('pointerup', stop);
+      document.addEventListener('pointercancel', stop);
+    });
+  }
+  function startDrag(el, key, e) {
+    const r = el.getBoundingClientRect();
+    const ghost = el.cloneNode(true);
+    ghost.className = `${el.className} gghost`; ghost.hidden = false;
+    ghost.style.width = `${r.width}px`;
+    document.body.append(ghost, line);
+    drag = { el, key, ghost, dx: e.clientX - r.left, dy: e.clientY - r.top, target: null };
+    el.classList.add('gdragging');
+    document.body.classList.add('gdrag-on');
+    document.addEventListener('pointermove', onMove);
+    document.addEventListener('pointerup', onUp);
+    document.addEventListener('pointercancel', cancel);
+    document.addEventListener('keydown', onKey, true);
+    onMove(e);
+  }
+  const noScroll = e => { if (drag) e.preventDefault(); };
+  document.addEventListener('touchmove', noScroll, { passive: false });
+  function onMove(e) {
+    if (!drag) return;
+    drag.ghost.style.left = `${e.clientX - drag.dx}px`; drag.ghost.style.top = `${e.clientY - drag.dy}px`;
+    drag.target = targetAt(e.clientX, e.clientY);
+    const t = drag.target;
+    moreBtn.classList.toggle('drop', t?.zone === 'more');
+    if (!t || t.zone === 'more') { line.hidden = true; return; }
+    line.hidden = false;
+    line.className = `gdrop ${t.zone === 'menu' ? 'h' : 'v'}`;
+    Object.assign(line.style, { left: `${t.x}px`, top: `${t.y}px`, width: t.w ? `${t.w}px` : '', height: t.hgt ? `${t.hgt}px` : '' });
+  }
+  // Where a drop would land: before which pill (or at the end), and where to draw the marker.
+  function targetAt(x, y) {
+    const rr = row.getBoundingClientRect();
+    const mr = moreBtn.hidden ? null : moreBtn.getBoundingClientRect();
+    if (mr && x >= mr.left && x <= mr.right && y >= mr.top - 6 && y <= mr.bottom + 6) {
+      if (!(menuEl && openMenu?.el === menuEl)) openMore();
+      return { zone: 'more' };
+    }
+    if (menuEl?.isConnected) {
+      const m = menuEl.querySelector('.gm-list').getBoundingClientRect();
+      const box = menuEl.getBoundingClientRect();
+      if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) {
+        const items = [...menuEl.querySelectorAll('.gm-row')].filter(r => r.dataset.key !== drag.key);
+        const after = items.find(r => { const b = r.getBoundingClientRect(); return y < b.top + b.height / 2; });
+        const yy = after ? after.getBoundingClientRect().top - 1 : (items.length ? items[items.length - 1].getBoundingClientRect().bottom + 1 : m.top + 4);
+        return { zone: 'menu', before: after?.dataset.key ?? null, x: m.left + 8, y: yy, w: m.width - 16 };
+      }
+    }
+    if (y >= rr.top - 16 && y <= rr.bottom + 16 && x >= rr.left - 16 && x <= rr.right + 16) {
+      const chips = [...row.querySelectorAll(':scope > .gchip[data-key]')].filter(c => !c.hidden && c.dataset.key !== drag.key);
+      const after = chips.find(c => { const b = c.getBoundingClientRect(); return x < b.left + b.width / 2; });
+      const ref = after || chips[chips.length - 1];
+      const b = ref ? ref.getBoundingClientRect() : allBtn.getBoundingClientRect();
+      const xx = after ? b.left - 5 : b.right + 3;
+      // At the end of the row: before the first pill that sits in "…" (if any).
+      const before = after ? after.dataset.key : (hidden.find(k => k !== drag.key) ?? null);
+      return { zone: 'row', before, x: xx, y: b.top, hgt: b.height };
+    }
+    return null;
+  }
+  function endDrag() {
+    document.removeEventListener('pointermove', onMove);
+    document.removeEventListener('pointerup', onUp);
+    document.removeEventListener('pointercancel', cancel);
+    document.removeEventListener('keydown', onKey, true);
+    drag.ghost.remove(); line.remove(); line.hidden = true;
+    drag.el.classList.remove('gdragging'); moreBtn.classList.remove('drop');
+    document.body.classList.remove('gdrag-on');
+    // The click that ends a drag must not also pick a group or close the menu.
+    suppressClick = true; setTimeout(() => { suppressClick = false; }, 0);
+    const d = drag; drag = null; return d;
+  }
+  function cancel() { if (drag) endDrag(); }
+  function onKey(e) { if (e.key === 'Escape' && drag) { e.stopPropagation(); endDrag(); } }
+  function onUp() {
+    if (!drag) return;
+    const { key, target: t } = endDrag();
+    if (!t) return;
+    const keys = rowOrder().filter(k => k !== key);
+    const before = t.zone === 'more' ? (hidden.find(k => k !== key) ?? null) : t.before;
+    const i = before == null ? keys.length : keys.indexOf(before);
+    keys.splice(i < 0 ? keys.length : i, 0, key);
+    const was = rowOrder().join(), prev = { groups: S.groups, at: S.settings.groupsUnassignedAt };
+    // Dropped in the row, it stays in sight (the last pill moves into "…" if needed); dropped
+    // on "…" or in its menu, it goes into the menu even when it would fit in the row.
+    const want = t.zone === 'row';
+    closeMenu();
+    for (let pos = keys.indexOf(key); ; ) {
+      applyOrder(keys); draw();
+      const next = want ? pos - 1 : pos + 1;
+      if (hidden.includes(key) !== want || next < 0 || next >= keys.length) break;
+      keys.splice(pos, 1); keys.splice(next, 0, key); pos = next;
+    }
+    if (t.zone !== 'row' && hidden.length) openMore();
+    if (keys.join() !== was) saveOrder(keys, { prev });
+  }
+  row.addEventListener('click', e => { if (suppressClick) { e.stopPropagation(); e.preventDefault(); } }, true);
+  document.addEventListener('click', e => { if (suppressClick && menuEl?.contains(e.target)) { e.stopPropagation(); e.preventDefault(); } }, true);
+
+  const ro = new ResizeObserver(() => { if (!drag) { const was = menuEl && openMenu?.el === menuEl; fit(); if (was) { if (hidden.length) openMore(); else closeMenu(); } } });
+  ro.observe(row);
   draw();
   row.redraw = draw;
+  row.stop = () => { ro.disconnect(); document.removeEventListener('touchmove', noScroll); };
   return row;
 }
 
@@ -937,10 +1184,12 @@ async function viewSubscriptions(view, alive) {
   const onChanged = e => { drawMix(); if (e.detail?.undo) paint(); };
   // After the group list closes, cards of a channel that no longer belongs here leave.
   const onClosed = e => { const id = e.detail?.channel; if (id && !channelShown(id)) body.querySelectorAll(`.card[data-feed][data-channel="${CSS.escape(id)}"]`).forEach(el => el.remove()); };
+  const onList = () => { picker?.redraw(); drawMix(); };
   document.addEventListener('groups-pick', onPick);
+  document.addEventListener('groups-list', onList);
   document.addEventListener('groups-changed', onChanged);
   document.addEventListener('groups-menu-closed', onClosed);
-  onLeave(() => { document.removeEventListener('groups-pick', onPick); document.removeEventListener('groups-changed', onChanged); document.removeEventListener('groups-menu-closed', onClosed); });
+  onLeave(() => { picker?.stop(); document.removeEventListener('groups-list', onList); document.removeEventListener('groups-pick', onPick); document.removeEventListener('groups-changed', onChanged); document.removeEventListener('groups-menu-closed', onClosed); });
 
   let shownCount = 0;
   let items = [];
@@ -1251,7 +1500,15 @@ async function viewWatch(view, alive, id, startAt, listId = '') {
   if (w.published) stats.push(`Published ${w.published}`);
   if (S.settings.showLikes && w.likes != null) stats.push(`${w.likes.toLocaleString('en-US')} likes`);
 
-  const actions = [subBtn, saveBtn];
+  // With groups on, the channel's groups right after Subscribed, so it can be sorted while the
+  // video plays (owner, Nov 26). Shown whenever groups are on, even if tags on cards are off.
+  const tag = groupsOn() ? groupTag(w.channelId, w.channelName) : null;
+  if (tag) { tag.classList.add('big'); tag.hidden = !subscribed(w.channelId); }
+  // Subscribe or Unsubscribe from anywhere (the button, the ⋮ menu) updates both.
+  const onSubs = e => { if (e.detail !== w.channelId) return; setSubBtn(subBtn, chan); if (tag) { tag.hidden = !subscribed(w.channelId); fillTag(tag); if (tag.hidden && openMenu?.btn === tag) closeMenu(); } };
+  document.addEventListener('subs-changed', onSubs);
+  onLeave(() => document.removeEventListener('subs-changed', onSubs));
+  const actions = [subBtn, tag, saveBtn].filter(Boolean);
   if (S.settings.showShareActions) actions.push(
     h('button', { class: 'btn', onclick: () => copyLink(id) }, icon('link'), 'Copy link'),
     h('a', { class: 'btn', href: `https://www.youtube.com/watch?v=${id}` }, icon('external'), 'YouTube'));
@@ -1596,7 +1853,7 @@ function viewChannels(view) {
       const inp = h('input', { class: 'input', maxlength: 50, placeholder: 'New group name', 'aria-label': 'New group name' });
       const box = h('div', { class: 'menu gmenu' }, h('form', { class: 'gm-new', onsubmit: async e => {
         e.preventDefault(); const name = inp.value.trim(); if (!name) return;
-        try { const res = await api('/groups/add', { name }); S.groups = res.groups; closeMenu(); await apply(res.group.id); } catch (err) { toast(err.message); }
+        try { const res = await api('/groups/add', { name }); S.groups = res.groups; groupsListChanged(); closeMenu(); await apply(res.group.id); } catch (err) { toast(err.message); }
       } }, inp, h('button', { class: 'btn', type: 'submit' }, 'Add')));
       placeMenu(box, { x: r.left, y: r.bottom + 4, top: r.top });
       openMenu = { el: box, btn };
@@ -1936,12 +2193,19 @@ function viewSettings(view) {
       extra.replaceChildren(
         h('div', { class: 'row col' }, h('div', { class: 'l' }, h('div', {}, 'Your groups'),
           h('div', { class: 'd' }, S.groups.length ? 'Rename a group by editing its name. Deleting a group keeps its channels subscribed; channels with no other group become unassigned.' : 'There are no groups yet. Every channel is unassigned and shows everywhere.')),
-          rows.length ? h('div', { class: 'glist' }, rows) : null, add,
+          rows.length ? h('div', { class: 'glist' }, rows) : null,
+          S.groups.length > 1 ? h('p', { class: 'meta' }, 'The row at the top of Subscriptions shows the groups in this order. Drag them there to change it, or ',
+            h('button', { class: 'linkish', type: 'button', onclick: sortGroupsAZ }, 'sort them A–Z'), '.') : null,
+          add,
           h('p', { class: 'meta' }, h('a', { href: '/channels', 'data-link': true }, 'Sort channels on the Channels page'), ` · ${unassignedCount().toLocaleString('en-US')} unassigned`)),
         sw('groupsShowUnassigned', 'Include unassigned channels when you pick a group', 'When you pick a group at the top of Subscriptions, Unassigned is ticked too, so channels you have not sorted yet stay in sight. Untick it there to hide them.'),
         sw('groupsOnCards', 'Show the group on video cards', 'A tag under each video in Subscriptions shows the channel’s groups. Click it to change them.'));
     };
     drawExtra();
+    // A new order (sorted here, or Undo in the toast) shows at once.
+    const onList = () => { if (!extra.contains(document.activeElement) || document.activeElement.tagName !== 'INPUT') drawExtra(); };
+    document.addEventListener('groups-list', onList);
+    onLeave(() => document.removeEventListener('groups-list', onList));
     return h('section', {}, h('h2', {}, 'Groups'),
       h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, 'Use groups'),
         h('div', { class: 'd' }, 'Sort your channels into groups, such as camping, garage or news, and pick which ones Subscriptions shows. A channel can be in several groups. When this is off, Subscriptions shows one combined list, and your groups are kept for the next time you turn it on.')), toggle),

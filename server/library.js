@@ -120,6 +120,17 @@ export function undeleteGroup({ group, index, members }) {
   store.save('subscriptions', subs);
 }
 
+// The order of the group list (owner, Nov 26): the row on Subscriptions shows the groups in
+// this order. Unknown ids are ignored; groups missing from the list keep their old order at the end.
+export function orderGroups(ids) {
+  const list = groups();
+  const want = Array.isArray(ids) ? [...new Set(ids.filter(x => typeof x === 'string'))] : [];
+  const byId = new Map(list.map(g => [g.id, g]));
+  const next = [...want.filter(id => byId.has(id)).map(id => byId.get(id)), ...list.filter(g => !want.includes(g.id))];
+  store.save('groups', next);
+  return next;
+}
+
 // mode 'set': exactly these groups ([] = Unassigned); 'add' / 'remove': these groups.
 export function assignGroups(channels, mode, gids) {
   const want = validGroups(gids);
