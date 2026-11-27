@@ -1,0 +1,98 @@
+import { dataDir } from './helpers.js';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+// The server side reads these paths; point them into this test's own folder.
+const etc = path.join(dataDir, 'etc');
+fs.mkdirSync(etc);
+process.env.LIBREHOST_YT_UPDATE_STATUS = path.join(dataDir, 'status.json');
+process.env.LIBREHOST_YT_UPDATER = path.join(dataDir, 'update.mjs');
+process.env.LIBREHOST_YT_MANAGED = path.join(etc, 'managed.json');
+
+const up = await import('../installer/librehost-yt-update.mjs');
+const updates = await import('../server/updates.js');
+const settings = await import('../server/settings.js');
+
+test('small updates: same first two numbers only; bigger ones are only reported', () => {
+  const tags = ['v0.3.0', 'v0.3.1', 'v0.3.2', 'v0.3.10', 'v0.4.0', 'release-v0.3.0', 'test-pass-0.2.0', 'deploy-20261126T210157Z-0.3.0', 'v1.0', 'v0.3.3-beta'];
+  assert.deepEqual(up.pick('0.3.1', tags), { small: '0.3.10', newest: '0.4.0' });
+  assert.deepEqual(up.pick('0.3.10', tags), { small: null, newest: '0.4.0' });
+  assert.deepEqual(up.pick('0.4.0', tags), { small: null, newest: null });
+  assert.deepEqual(up.pick('0.4.0', []), { small: null, newest: null });
+  assert.deepEqual(up.pick('nonsense', tags), { small: null, newest: null });
+  // Never older versions, never the same one.
+  assert.deepEqual(up.pick('0.5.0', tags), { small: null, newest: null });
+  assert.equal(up.compare('0.3.10', '0.3.9') > 0, true);
+});
+
+test('release notes between two versions', () => {
+  const md = `# Changes\n\n## 0.4.2 (December 2026)\n\n- Fix two.\n- Fix three, which is long\n  and wraps.\n\n## 0.4.1 (December 2026)\n\n- Fix one.\n\n## 0.4.0 (November 2026)\n\n- Automatic updates.\n`;
+  assert.deepEqual(up.notesBetween(md, '0.4.0', '0.4.2'), ['Fix two.', 'Fix three, which is long and wraps.', 'Fix one.']);
+  assert.deepEqual(up.notesBetween(md, '0.4.1', '0.4.1'), []);
+  assert.deepEqual(up.notesBetween(null, '0.4.0', '0.4.2'), []);
+});
+
+test('the switch: missing or damaged settings mean on; only false turns it off', () => {
+  assert.equal(up.switchOn(null), true);
+  assert.equal(up.switchOn('{broken'), true);
+  assert.equal(up.switchOn('{}'), true);
+  assert.equal(up.switchOn('{"autoUpdate":false}'), false);
+  assert.equal(up.switchOn('{"autoUpdate":true}'), true);
+});
+
+test('requests from the app: only "check", or "install" with a plain version number', () => {
+  assert.deepEqual(up.readRequest('{"action":"install","version":"0.5.0"}'), { action: 'install', version: '0.5.0' });
+  assert.deepEqual(up.readRequest('{"action":"install","version":"0.5.0; rm -rf /"}'), { action: 'check' });
+  assert.deepEqual(up.readRequest('{"action":"install","version":"../../x"}'), { action: 'check' });
+  assert.deepEqual(up.readRequest(''), { action: 'check' });
+  assert.deepEqual(up.readRequest('{"action":"check"}'), { action: 'check' });
+});
+
+test('server: a copy without the updater cannot ask for updates', () => {
+  assert.equal(updates.info().mode, 'unavailable');
+  assert.throws(() => updates.ask('check'), /not installed with the installer/);
+});
+
+test('server: asking writes the request file; odd versions are refused; repeats wait', () => {
+  fs.writeFileSync(process.env.LIBREHOST_YT_UPDATER, '');
+  assert.equal(updates.info().mode, 'auto');
+  assert.throws(() => updates.ask('install', '1.0; reboot'), /not a version number/);
+  updates.ask('install', '0.5.0');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dataDir, 'update-request'), 'utf8')), { action: 'install', version: '0.5.0' });
+  assert.equal(updates.info().pending, true);
+  assert.throws(() => updates.ask('check'), /a moment ago/);
+});
+
+test('server: a damaged or odd status file never breaks Settings', () => {
+  fs.writeFileSync(process.env.LIBREHOST_YT_UPDATE_STATUS, '{nope');
+  assert.equal(updates.info().status, null);
+  fs.writeFileSync(process.env.LIBREHOST_YT_UPDATE_STATUS, JSON.stringify({ checkedAt: 'x', result: 'weird', installed: '0.4.0',
+    available: { version: '0.5.0', url: 'https://evil.example/' }, last: { from: '0.4.0', to: '0.4.1', notes: ['a', 5, ''] } }));
+  const st = updates.info().status;
+  assert.equal(st.result, '');
+  assert.equal(st.checkedAt, '');
+  assert.equal(st.available.url, '');
+  assert.deepEqual(st.last.notes, ['a']);
+});
+
+test('server: a managed copy shows its pill and refuses update requests', () => {
+  fs.writeFileSync(process.env.LIBREHOST_YT_MANAGED, JSON.stringify({ label: 'Example', color: '#336699', note: 'Made by hand.' }));
+  const i = updates.info();
+  assert.equal(i.mode, 'managed');
+  assert.deepEqual(i.managed, { label: 'Example', color: '#336699', note: 'Made by hand.', icon: false });
+  assert.throws(() => updates.ask('check'), /made by hand/);
+  fs.writeFileSync(process.env.LIBREHOST_YT_MANAGED, JSON.stringify({ label: 'x'.repeat(99), color: 'red; background:url(x)' }));
+  assert.equal(updates.info().managed.label.length, 30);
+  assert.equal(updates.info().managed.color, '');
+  fs.rmSync(process.env.LIBREHOST_YT_MANAGED);
+});
+
+test('settings: the switch is on by default; seen versions take only version numbers', () => {
+  assert.equal(settings.get().autoUpdate, true);
+  assert.equal(settings.update({ autoUpdate: false }).autoUpdate, false);
+  assert.equal(settings.update({ updateSeen: '0.4.1' }).updateSeen, '0.4.1');
+  assert.equal(settings.update({ updateSeen: '<b>' }).updateSeen, '0.4.1');
+  assert.equal(settings.update({ updateOfferSeen: '0.5.0' }).updateOfferSeen, '0.5.0');
+});

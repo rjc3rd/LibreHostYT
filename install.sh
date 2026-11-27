@@ -9,6 +9,8 @@
 #   sudo bash install.sh --uninstall      remove the app (your data is kept)
 #   sudo bash install.sh --debug          show every command (for troubleshooting)
 #
+# (--auto-update is used by the app's own updater: it skips the system upgrade and packages.)
+#
 # Choices are remembered: a rerun without flags keeps them.
 # Everything it prints is also saved to /var/log/librehost-yt-install.log.
 set -Eeuo pipefail
@@ -32,10 +34,10 @@ die()  {
   exit 1
 }
 
-usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
+usage() { sed -n '2,/^set -E/{/^#/p}' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
 
 # ---------------- options ----------------
-ACCESS_FLAG=""; NAMES_FLAG=(); UNINSTALL=""; DEBUG=""
+ACCESS_FLAG=""; NAMES_FLAG=(); UNINSTALL=""; DEBUG=""; AUTO=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --allow-lan) ACCESS_FLAG=lan ;;
@@ -44,6 +46,7 @@ while [[ $# -gt 0 ]]; do
     --name=*) NAMES_FLAG+=("$(tr 'A-Z' 'a-z' <<<"${1#--name=}")") ;;
     --uninstall) UNINSTALL=1 ;;
     --debug) DEBUG=1 ;;
+    --auto-update) AUTO=1 ;;
     -h|--help) usage ;;
     *) die "Unknown option: $1 (see: bash install.sh --help)" ;;
   esac
@@ -77,9 +80,10 @@ APT_OPTS=(-y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-co
 # ---------------- uninstall ----------------
 if [[ -n $UNINSTALL ]]; then
   bold "Removing LibreHost YT"
-  systemctl disable --now $APP.service $APP-cert.timer 2>/dev/null || true
+  systemctl disable --now $APP.service $APP-cert.timer $APP-update.timer $APP-update.path 2>/dev/null || true
   rm -f /etc/systemd/system/$APP.service /etc/systemd/system/$APP-cert.service /etc/systemd/system/$APP-cert.timer
-  rm -f /usr/local/sbin/$APP-cert
+  rm -f /etc/systemd/system/$APP-update.service /etc/systemd/system/$APP-update.timer /etc/systemd/system/$APP-update.path
+  rm -f /usr/local/sbin/$APP-cert; rm -rf /usr/local/lib/$APP /var/cache/$APP-update /var/lib/$APP-updates
   rm -f /etc/nginx/sites-enabled/$APP /etc/nginx/sites-available/$APP
   [[ -f /etc/nginx/sites-available/default && ! -e /etc/nginx/sites-enabled/default ]] && ln -s /etc/nginx/sites-available/default /etc/nginx/sites-enabled/default
   systemctl reload nginx 2>/dev/null || true
@@ -125,9 +129,11 @@ GATEWAY=$(ip -4 route show default 2>/dev/null | awk '{print $3; exit}')
 is_private_v4 "$IP" || die "This machine's address ($IP) is not a home-network address."
 say "  Address: $IP (router/host: ${GATEWAY:-none})"
 
+if [[ -z $AUTO ]]; then
 getent hosts deb.debian.org >/dev/null || die "Cannot look up deb.debian.org. This machine needs internet access (for updates and YouTube)."
 timeout 10 bash -c 'exec 3<>/dev/tcp/deb.debian.org/80' 2>/dev/null || die "Cannot reach deb.debian.org. This machine needs internet access (for updates and YouTube)."
 say "  Internet: OK"
+fi
 
 # Earlier choices, then this run's flags.
 ACCESS=""; EXTRA_NAMES=""
@@ -154,13 +160,22 @@ done
 
 # ---------------- 2. system updates ----------------
 step "Updating the system (can take several minutes)"
+if [[ -n $AUTO ]]; then
+  say "  Skipped: this is the app's own update (Debian updates itself every night)."
+else
 apt-get update -q || die "apt-get update failed. Check the machine's internet access and /etc/apt/sources.list."
 apt-get "${APT_OPTS[@]}" full-upgrade
 apt-get "${APT_OPTS[@]}" autoremove --purge
+fi
 
 # ---------------- 3. packages ----------------
 step "Installing what the app needs (Node.js, nginx, ...)"
+if [[ -n $AUTO ]]; then
+  for c in node nginx curl openssl tar; do command -v $c >/dev/null || die "$c is missing; run this installer by hand once (it installs it)."; done
+  say "  Skipped: already installed."
+else
 apt-get "${APT_OPTS[@]}" install --no-install-recommends nodejs nginx curl openssl ca-certificates avahi-daemon unattended-upgrades iproute2
+fi
 NODE_V=$(node -e 'process.stdout.write(process.versions.node)')
 node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>20||(a===20&&b>=19)?0:1)' \
   || die "Node.js $NODE_V is too old (20.19 or newer needed)."
@@ -315,9 +330,48 @@ OnUnitActiveSec=10min
 [Install]
 WantedBy=timers.target
 EOF
+# The app's own updater (Settings → Updates). Root runs it; the app can only ask it to check,
+# or to install what GitHub lists as newer, through a file in the app's data folder.
+install -d -m 0755 /usr/local/lib/$APP /var/lib/$APP-updates
+install -m 0644 "$SRC/installer/$APP-update.mjs" /usr/local/lib/$APP/update.mjs
+cat >/etc/systemd/system/$APP-update.service <<EOF
+[Unit]
+Description=LibreHost YT: check for a newer version and install small updates (Settings → Updates)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/node /usr/local/lib/$APP/update.mjs
+TimeoutStartSec=30min
+Nice=10
+EOF
+cat >/etc/systemd/system/$APP-update.timer <<EOF
+[Unit]
+Description=LibreHost YT: nightly update check (between 02:30 and 03:15, before Debian's updates)
+
+[Timer]
+OnCalendar=*-*-* 02:30
+RandomizedDelaySec=45m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+cat >/etc/systemd/system/$APP-update.path <<EOF
+[Unit]
+Description=LibreHost YT: run the updater when the app asks (Check now, Install)
+
+[Path]
+PathExists=$DATA/update-request
+Unit=$APP-update.service
+
+[Install]
+WantedBy=paths.target
+EOF
 systemctl daemon-reload
-systemctl enable $APP.service $APP-cert.timer >/dev/null 2>&1
-systemctl start $APP-cert.timer
+systemctl enable $APP.service $APP-cert.timer $APP-update.timer $APP-update.path >/dev/null 2>&1
+systemctl start $APP-cert.timer $APP-update.timer $APP-update.path
 systemctl restart $APP.service
 
 # ---------------- 9. automatic updates ----------------
@@ -387,8 +441,8 @@ say "    The connection is still encrypted. Choose Advanced, then continue."
 say "    Optional: add the authority to your browser to get rid of the warning and \"Not secure\""
 say "    for good (the app shows how, under \"Why the warning?\"). Its fingerprint (SHA-256):"
 say "    $(openssl x509 -in "$ETC/ca.crt" -noout -fingerprint -sha256 | cut -d= -f2)"
-say "  Updates: Debian updates and restarts are automatic (04:00). To update the app, run this installer"
-say "    from a newer release; your subscriptions, history and settings are kept."
+say "  Updates: Debian updates and restarts are automatic (04:00). The app installs its own small"
+say "    updates at night, and Settings → Updates offers bigger ones (you can turn this off there)."
 say "  Backup: Settings → Data → Download a copy."
 say "  Log of this install: $LOG"
 if [[ -f /var/run/reboot-required ]]; then

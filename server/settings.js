@@ -3,6 +3,10 @@
 import * as store from './store.js';
 
 export const DEFAULTS = {
+  // Updates (Settings → Updates; read by the nightly updater, installer/librehost-yt-update.mjs)
+  autoUpdate: true,           // install small updates (0.4.1 → 0.4.2) by themselves at night
+  updateSeen: '',             // the version whose "updated last night" note was closed
+  updateOfferSeen: '',        // the bigger version whose "is available" note was closed
   theme: 'system',            // 'system' | 'dark' | 'light'
   palette: 'libre',           // color theme, the same five as Libre Host Panel
   landing: 'subscriptions',   // 'subscriptions' | 'home'
@@ -97,6 +101,7 @@ export function update(patch) {
       if (Array.isArray(v)) next[k] = [...new Set(v.map(x => String(x).trim()).filter(Boolean).map(x => x.slice(0, 100)))].slice(0, 200);
     } else if (CHOICES[k]) { if (CHOICES[k].includes(v)) next[k] = v; }
     else if (k === 'region') { if (/^[A-Z]{2}$/.test(v)) next[k] = v; }
+    else if (k === 'updateSeen' || k === 'updateOfferSeen') { if (/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(v)) next[k] = v; }
   }
   store.save('settings', next);
   return next;

@@ -16,6 +16,7 @@ import * as images from './images.js';
 import * as starter from './starter.js';
 import * as importer from './importer.js';
 import * as netguard from './netguard.js';
+import * as updates from './updates.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -174,8 +175,11 @@ async function api(req, url, body) {
   if (m === 'GET' && p === '/state') {
     return { version: VERSION, build: BUILD, settings: settings.get(), fresh: settings.isFresh(), subscriptions: library.subscriptions(), groups: library.groups(),
       blocked: library.blocked(), feed: feed.status(), savedIds: library.saved().map(s => s.id),
-      starter: starter.stillSubscribed().length, https: httpsInfo(), damaged: store.damaged };
+      starter: starter.stillSubscribed().length, https: httpsInfo(), damaged: store.damaged, updates: updates.info() };
   }
+  if (m === 'GET' && p === '/updates') return updates.info();
+  if (m === 'POST' && p === '/updates/check') return updates.ask('check');
+  if (m === 'POST' && p === '/updates/install') return updates.ask('install', String(body.version || ''));
   if (m === 'GET' && p === '/feed') return { items: feed.build(), status: feed.status() };
   if (m === 'POST' && p === '/feed/refresh') return feed.refreshAll();
   if (m === 'GET' && p === '/feed/status') return feed.status();
@@ -429,6 +433,12 @@ const server = http.createServer(async (req, res) => {
       if (!httpsInfo().available) throw httpError(404, 'This install has no certificate authority of its own.');
       res.writeHead(200, { 'Content-Type': 'application/x-x509-ca-cert', 'Content-Disposition': 'attachment; filename="librehost-yt-local-ca.crt"', 'Cache-Control': 'no-cache' });
       fs.createReadStream(CA_FILE).pipe(res);
+      return;
+    }
+    // The small picture in the pill of a copy that is updated by hand (see updates.js).
+    if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/managed-icon.svg') {
+      if (!updates.info().managed?.icon) throw httpError(404, 'There is nothing at that address.');
+      sendFile(res, updates.MANAGED_ICON, 'max-age=3600');
       return;
     }
     if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/favicon.ico') { sendFile(res, path.join(PUBLIC, 'assets', 'icon.svg'), 'max-age=86400'); return; }

@@ -191,6 +191,7 @@ async function loadState() {
   S.settings = st.settings; S.subs = st.subscriptions; S.groups = st.groups || []; S.blocked = st.blocked;
   S.saved = new Set(st.savedIds); S.feed = st.feed; S.version = st.version;
   S.build = st.build || '';
+  S.updates = st.updates || { mode: 'unavailable' };
   S.damaged = st.damaged || [];
   S.fresh = !!st.fresh; S.starter = st.starter || 0; S.https = st.https || { available: false, names: [] };
   applyTheme(S.settings.theme);
@@ -2023,6 +2024,7 @@ function viewSettings(view) {
     return h('div', { class: 'row col' }, h('div', { class: 'l' }, h('div', {}, 'Colors'), h('div', { class: 'd' }, 'Each color theme comes in dark and light, and the Theme setting above picks which one shows.')), grid);
   };
   const section = (name, hint, ...rows) => h('section', {}, h('h2', {}, name), hint ? h('p', { class: 'hint' }, hint) : null, ...rows);
+  const updatesBox = updatesSection(sw);
 
   // Blocked channels
   const blockedChips = h('div', { class: 'chips' });
@@ -2213,6 +2215,7 @@ function viewSettings(view) {
   };
 
   view.append(pageHead('sliders', 'Settings'), h('div', { class: 'settings' },
+    updatesBox,
     section('Appearance', null,
       seg('theme', 'Theme', [['system', 'Match browser'], ['dark', 'Dark'], ['light', 'Light']]),
       palettes(),
@@ -2276,6 +2279,163 @@ function viewSettings(view) {
       ...dataRows()),
     S.https.available ? notSecureBox() : null,
     h('p', { class: 'meta' }, `LibreHost YT ${S.version}`)));
+}
+
+// ---------------- Updates (Settings → Updates, and the notes after an update) ----------------
+// The nightly updater runs as root on the VM (installer/librehost-yt-update.mjs); the page only
+// shows what it last did and asks it to check or install (server/updates.js).
+const fmtDay = d => d.toLocaleDateString(undefined, { month: 'long', day: 'numeric' });
+// True when version a is newer than version b ("0.4.10" > "0.4.9").
+const newer = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
+// What the updater last found, minus anything this copy already has (someone may have run
+// the installer by hand since the last check).
+const offered = st => (st?.available && newer(st.available.version, S.version) ? st.available : null);
+// "last night", "today", "yesterday" or "on November 28", for when an update happened.
+function whenWords(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const day = new Date(d); day.setHours(0, 0, 0, 0);
+  const days = Math.round((today - day) / 86400000);
+  if (days === 0) return d.getHours() < 7 ? 'last night' : 'today';
+  if (days === 1) return d.getHours() >= 20 ? 'last night' : 'yesterday';
+  return `on ${fmtDay(d)}`;
+}
+const timeWords = iso => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? '' : `${whenWords(iso).replace(/^on /, '')} at ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`; };
+
+// Asks the server until the updater has finished (it writes a new status when done). The app
+// restarts during an install, so failed requests in between are expected.
+async function waitForUpdater(before, onTick) {
+  const until = Date.now() + 20 * 60000;
+  while (Date.now() < until) {
+    await new Promise(ok => setTimeout(ok, 2500));
+    let u;
+    try { u = await api('/updates'); } catch { onTick(null); continue; }
+    onTick(u);
+    if (!u.pending && u.status?.checkedAt && u.status.checkedAt !== before) return u;
+  }
+  return null;
+}
+
+function updatesSection(sw) {
+  const u = () => S.updates;
+  const wrap = h('section', { class: 'updates' });
+  const SWITCH_TEXT = 'Every night, the app checks GitHub for a newer version. Small updates that fix problems (for example 0.4.1 to 0.4.2) install by themselves, and the app tells you about them afterwards. Bigger updates with new features (for example 0.4 to 0.5) never install by themselves: you choose when to install them, right here. When this is off, the app does not check at all. The check sends nothing about you to GitHub, although GitHub does see this machine’s internet address.';
+  let busy = '', confirmFor = '';
+  const toggle = sw('autoUpdate', 'Install small updates automatically', SWITCH_TEXT);
+  toggle.querySelector('.switch').addEventListener('click', () => setTimeout(draw, 0));
+
+  const statusLine = () => {
+    const st = u().status;
+    if (busy) return busy;
+    if (!st) return s().autoUpdate ? 'Not checked yet. The first check runs tonight.' : 'Not checked yet.';
+    const checked = st.checkedAt ? ` Last checked ${timeWords(st.checkedAt)}.` : '';
+    switch (st.result) {
+      case 'updated': return `Updated from ${st.last?.from || 'the version before'} to ${st.last?.to || S.version} ${whenWords(st.last?.at)}.${checked}`;
+      case 'current':
+        if (st.failed && st.failed.version === offered(st)?.version) return `The update to ${st.failed.version} did not work ${whenWords(st.failed.at)}, so the app stayed on ${S.version}. It waits for a newer version, and you can try again below.${checked}`;
+        return offered(st) ? `A newer version is available (see below).${checked}` : `This is the newest version.${checked}`;
+      case 'off': return 'Automatic updates are off, so the app does not check. Check now still checks once.';
+      case 'failed': case 'error': return `${st.message}${st.result === 'error' ? '' : checked}`;
+      default: return checked.trim();
+    }
+  };
+
+  const draw = () => {
+    const st = u().status;
+    const rows = [h('h2', {}, 'Updates')];
+    if (u().mode === 'managed') {
+      const m = u().managed || {};
+      const pill = h('span', { class: 'managed-pill', title: m.note || 'Updates for this copy are made by hand.' },
+        m.icon ? h('img', { src: '/managed-icon.svg', alt: '' }) : null, m.label || 'Managed');
+      if (m.color) pill.style.setProperty('--pill', m.color);
+      rows.push(h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, 'Install small updates automatically'),
+        h('div', { class: 'd' }, m.note || 'Updates for this copy are made by hand, so it does not update itself.')), pill));
+      rows.push(h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, `Version ${S.version}`))));
+      return wrap.replaceChildren(...rows);
+    }
+    if (u().mode !== 'auto') {
+      rows.push(h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, `Version ${S.version}`),
+        h('div', { class: 'd' }, 'This copy was not installed with the installer, so it cannot update itself. To update it, run install.sh from a newer release.'))));
+      return wrap.replaceChildren(...rows);
+    }
+    rows.length = 0; // the heading and the switch stay put (keyboard focus); the rest is redrawn
+    const check = h('button', { class: 'btn quiet', disabled: !!busy || u().pending, onclick: () => ask('check') }, icon('refresh'), 'Check now');
+    rows.push(h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, `Version ${S.version}`), h('div', { class: 'd', role: 'status' }, statusLine())), check));
+
+    if (st?.result === 'updated' && st.last?.to === S.version && st.last.notes?.length) {
+      rows.push(h('div', { class: 'row col' }, h('div', { class: 'l' }, h('div', {}, `What changed in ${st.last.to}`),
+        h('ul', { class: 'update-list' }, st.last.notes.map(n => h('li', {}, n))))));
+    }
+    // Shown when there's something the switch won't install (a bigger version, or any one while
+    // the switch is off).
+    const a = offered(st);
+    if (a && (!a.small || !s().autoUpdate || st.failed?.version === a.version)) {
+      const kind = a.small ? 'A small update that fixes problems or makes small improvements.' : 'A bigger update with new features. Read what’s new before you install it.';
+      rows.push(h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, `Version ${a.version} is available`), h('div', { class: 'd' }, kind)),
+        h('div', { class: 'btns' },
+          a.url ? h('a', { class: 'btn quiet', href: a.url, target: '_blank', rel: 'noopener' }, icon('external'), 'What’s new') : null,
+          h('button', { class: 'btn primary', disabled: !!busy || u().pending, onclick: () => { confirmFor = a.version; draw(); } }, `Install ${a.version}`))));
+      if (confirmFor === a.version) {
+        rows.push(h('div', { class: 'confirm' },
+          h('span', {}, `The app downloads version ${a.version} from GitHub and installs it. The app restarts once, which takes about a minute, and your subscriptions, history and settings are kept. If the new version does not start, the app goes back to ${S.version} by itself.`),
+          h('button', { class: 'btn primary', onclick: () => { confirmFor = ''; ask('install', a.version); } }, `Install ${a.version}`),
+          h('button', { class: 'btn quiet', onclick: () => { confirmFor = ''; draw(); } }, 'Cancel')));
+      }
+    }
+    if (!wrap.contains(toggle)) wrap.replaceChildren(h('h2', {}, 'Updates'), toggle, rest);
+    rest.replaceChildren(...rows);
+  };
+  const rest = h('div', { class: 'rest' });
+  const s = () => S.settings;
+
+  async function ask(action, version) {
+    const before = u().status?.checkedAt || '';
+    busy = action === 'install' ? `Installing ${version}. This takes a minute or two, and the app restarts once…` : 'Checking…';
+    draw();
+    try { S.updates = await api(`/updates/${action}`, action === 'install' ? { version } : {}); } catch (err) { busy = ''; draw(); toast(err.message); return; }
+    const done = await waitForUpdater(before, x => { if (x) S.updates = x; });
+    busy = '';
+    if (!done) { draw(); toast('The updater has not finished yet. Look here again in a few minutes.'); return; }
+    S.updates = done;
+    // After an install the page still runs the old code: offer the reload right here.
+    if (done.status?.installed && done.status.installed !== S.version) {
+      draw();
+      rest.append(h('div', { class: 'confirm' }, h('span', {}, `Version ${done.status.installed} is installed. Reload the page to use it.`),
+        h('button', { class: 'btn primary', onclick: () => location.reload() }, 'Reload')));
+      return;
+    }
+    draw();
+  }
+  draw();
+  return wrap;
+}
+
+// After an automatic update: one short note on the next visit, until it is closed.
+function updatedNote() {
+  const st = S.updates?.status, last = st?.last;
+  if (!last || last.to !== S.version || S.settings.updateSeen === last.to) return;
+  if (!last.at || Date.now() - Date.parse(last.at) > 14 * 86400000) return;
+  const notes = last.notes || [];
+  const note = h('div', { class: 'https-note update-done', role: 'status' }, icon('check'),
+    h('span', {}, h('strong', {}, last.asked ? `LibreHost YT was updated to ${last.to} ${whenWords(last.at)}.` : `LibreHost YT updated itself to ${last.to} ${whenWords(last.at)}.`),
+      notes.length ? h('ul', { class: 'update-list' }, notes.slice(0, 4).map(n => h('li', {}, n)), notes.length > 4 ? h('li', {}, `And ${notes.length - 4} more (see What changed).`) : null)
+        : last.asked ? '' : ' It has small fixes and improvements.'),
+    last.url ? h('a', { class: 'btn quiet', href: last.url, target: '_blank', rel: 'noopener' }, 'What changed') : null,
+    h('button', { class: 'btn quiet', 'aria-label': 'Close', title: 'Close', onclick: () => { note.remove(); saveSetting({ updateSeen: last.to }).catch(() => {}); } }, icon('x')));
+  $('.main').insertBefore(note, $('#view'));
+}
+
+// A bigger version is out: say so once per version; installing is the user's choice.
+function offerNote() {
+  const a = S.updates?.mode === 'auto' && offered(S.updates.status);
+  if (!a || (a.small && S.settings.autoUpdate) || S.settings.updateOfferSeen === a.version) return;
+  const note = h('div', { class: 'https-note', role: 'status' }, icon('sparkle'),
+    h('span', {}, h('strong', {}, `LibreHost YT ${a.version} is available.`), a.small ? ' It is a small update.' : ' It has new features, and you can install it from Settings.'),
+    a.url ? h('a', { class: 'btn quiet', href: a.url, target: '_blank', rel: 'noopener' }, 'What’s new') : null,
+    h('a', { class: 'btn primary', href: '/settings', 'data-link': true, onclick: () => note.remove() }, 'Go to Updates'),
+    h('button', { class: 'btn quiet', 'aria-label': 'Not now', title: 'Not now (shows again when a newer version is out)', onclick: () => { note.remove(); saveSetting({ updateOfferSeen: a.version }).catch(() => {}); } }, icon('x')));
+  $('.main').insertBefore(note, $('#view'));
 }
 
 // ---------------- HTTPS: the install's self-signed certificate ----------------
@@ -2536,4 +2696,6 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
   httpBar();
   caRenewedNote();
   damagedNote();
+  updatedNote();
+  offerNote();
 })();

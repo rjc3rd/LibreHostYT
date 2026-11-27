@@ -643,7 +643,7 @@ button.gchip svg { width: 16px; height: 16px; }
 .glist { display: flex; flex-direction: column; gap: 8px; }
 .grow { display: flex; align-items: center; gap: 10px; }
 .grow .input { flex: 1; min-width: 0; max-width: 26em; }
-.grow .meta { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+.grow .meta { color: var(--muted); font-size: 12.5px; white-space: nowrap; flex: none; width: 14ch; text-align: left; font-variant-numeric: tabular-nums; }
 .gset .meta a { color: var(--accent); }
 .menu button.one-line span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu { max-width: calc(100vw - 16px); }
@@ -757,3 +757,16 @@ body.gdrag-on, body.gdrag-on * { cursor: grabbing !important; }
 .gtag.big { height: 36px; padding: 0 12px 0 16px; gap: 6px; font-size: 13.5px; max-width: 16em; }
 .gtag.big svg { width: 16px; height: 16px; }
 .gtag[hidden] { display: none; }
+
+/* Settings → Updates */
+.row .btns { display: flex; gap: 8px; flex-wrap: wrap; flex: none; }
+.update-list { margin: 4px 0 0; padding-left: 1.2em; color: var(--muted); font-size: 13px; max-width: 70ch; }
+.update-list li { margin: 2px 0; }
+.https-note .update-list { color: inherit; font-size: 13.5px; }
+.updates .confirm { margin-bottom: 12px; }
+.updates .rest > .row:first-child { border-top: 1px solid var(--border); }
+/* A copy updated by hand shows a pill instead of the switch (its label, color and picture
+   come from the machine's own managed.json). */
+.managed-pill { --pill: var(--accent); display: inline-flex; align-items: center; gap: 6px; flex: none; height: 28px; padding: 0 12px 0 8px;
+  border-radius: 999px; background: var(--pill); color: #fff; font-weight: 650; font-size: 13.5px; white-space: nowrap; }
+.managed-pill img { width: 17px; height: 17px; }

@@ -5,9 +5,11 @@ virtual machine (VM) on your computer, or a Raspberry Pi. You subscribe to
 channels inside the app, with no Google account, and watch in any browser on
 your network.
 
-Its layout is inspired by FreeTube, and some ideas come from Invidious, so it will feel familiar
-if you have used either; no code was copied from them. LibreHost YT is unofficial and not
-affiliated with YouTube or Google.
+If you are looking for an alternative to FreeTube or Invidious, LibreHost YT will feel familiar:
+its layout is inspired by FreeTube, and some ideas come from Invidious. It works differently from
+both, because videos play in YouTube's own embedded player instead of being fetched by the app,
+so playback keeps working when YouTube changes its streams. No code was copied from either
+project. LibreHost YT is unofficial and not affiliated with YouTube or Google.
 
 - **Subscriptions that are already up to date when you open them.** While the
   machine runs, the app checks your channels in the background, one at a time
@@ -91,7 +93,9 @@ Explore: YouTube's News, Sports, Live and Music pages for your region:
 
 ![The Explore page showing news videos](screenshots/explore.webp)
 
-Settings: groups, and the five color themes, each in dark and light:
+Settings: automatic updates, groups, and the five color themes, each in dark and light:
+
+![Settings, Updates section with the switch for automatic small updates](screenshots/settings-updates.webp)
 
 ![Settings, Groups section](screenshots/settings-groups.webp)
 
@@ -142,8 +146,8 @@ ssh you@<VM's IP>
 Then download LibreHost YT, unpack it and run the installer, all on the machine:
 
 ```
-wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v0.3.1.tar.gz
-tar -xzf v0.3.1.tar.gz && cd LibreHostYT-0.3.1
+wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v0.4.0.tar.gz
+tar -xzf v0.4.0.tar.gz && cd LibreHostYT-0.4.0
 sudo bash install.sh
 ```
 
@@ -160,7 +164,7 @@ own password for `sudo`. It takes a few minutes and:
 5. installs the app in `/opt/librehost-yt`, with your data in `/var/lib/librehost-yt`;
 6. makes this install's own local certificate authority and HTTPS certificate (see [HTTPS](#https));
 7. sets up nginx and starts the app;
-8. turns on automatic Debian updates (see [Updates](#updates)).
+8. turns on automatic Debian updates and the app's own nightly update check (see [Updates](#updates)).
 
 It ends with:
 
@@ -352,10 +356,26 @@ channels, so your own list replaces them.
   needs a restart, the machine restarts at 04:00 and the app starts by itself.
   To turn this off:
   `sudo rm /etc/apt/apt.conf.d/52librehost-yt-upgrades /etc/apt/apt.conf.d/20auto-upgrades`
-- **App updates:** download the newer version the same way (the newest version number is on
-  the [Releases and tags page](https://github.com/rjc3rd/LibreHostYT/tags)), unpack it and run
-  its `install.sh` again. Your subscriptions, history and settings are kept. The last three
-  versions of the app stay in `/opt/librehost-yt/releases`.
+- **App updates install by themselves too,** if you leave them on. Every night between 02:30
+  and 03:15 the app asks GitHub whether a newer version of LibreHost YT is out. If the machine is
+  off at that time, the check runs shortly after it next starts.
+  - **Small updates** (the last number goes up, for example 0.4.1 to 0.4.2) fix problems or make
+    small improvements. The app installs them by itself and tells you what changed the next
+    time you open it.
+  - **Bigger updates** (the middle number goes up, for example 0.4 to 0.5) bring new features.
+    The app never installs them by itself. It tells you about them, and you install them with
+    the Install button in Settings → Updates when you choose.
+  - **If a new version does not start,** the app goes back to the version that worked and says
+    so in Settings → Updates. Updates never change your subscriptions, history or settings.
+  - **To turn it off,** use the first switch in Settings → Updates. The app then does not check
+    at all, and you can still use Check now whenever you like. The check sends nothing about you
+    to GitHub, although GitHub does see your internet address, as with any website you visit.
+  - **By hand:** you can also download a newer version the same way you installed it (the newest
+    version number is on the [Releases and tags page](https://github.com/rjc3rd/LibreHostYT/tags)),
+    unpack it and run its `install.sh` again. Your subscriptions, history and settings are kept.
+    The last three versions of the app stay in `/opt/librehost-yt/releases`.
+  - Versions before 0.4.0 cannot update themselves. Install 0.4.0 or newer by hand once, and the
+    updates after it arrive on their own.
 
 The installer never changes your SSH settings, passwords, keys or firewall.
 
