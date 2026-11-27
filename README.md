@@ -14,7 +14,8 @@ project. LibreHost YT is unofficial and not affiliated with YouTube or Google.
 - **Subscriptions that are already up to date when you open them.** While the
   machine runs, the app checks your channels in the background, one at a time
   with a pause in between. Busy channels are checked about every 20 minutes,
-  normal ones hourly, quiet ones every 6 hours.
+  normal ones hourly, quiet ones every 6 hours. New videos also appear on an open
+  Subscriptions page without reloading it.
 - **No Google account, no sign-in.** Your subscriptions, watch history and
   settings stay on your machine.
 - **Plays through YouTube's official embedded player**, straight from YouTube to
@@ -146,8 +147,8 @@ ssh you@<VM's IP>
 Then download LibreHost YT, unpack it and run the installer, all on the machine:
 
 ```
-wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v0.4.2.tar.gz
-tar -xzf v0.4.2.tar.gz && cd LibreHostYT-0.4.2
+wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v0.5.0.tar.gz
+tar -xzf v0.5.0.tar.gz && cd LibreHostYT-0.5.0
 sudo bash install.sh
 ```
 
@@ -172,9 +173,9 @@ It ends with:
 LibreHost YT is running. Open:  http://<VM's IP>/
 ```
 
-Open that address in your browser. Your Subscriptions page already has six
+Open that address in your browser. Your Subscriptions page already has eight
 popular channels to start with (SmarterEveryDay, Steve Mould, JerryRigEverything,
-Mrwhosetheboss, NileRed and Veritasium). One channel starts out blocked: Roel
+Mrwhosetheboss, NileRed, Veritasium, NetworkChuck and Wolfgang's Channel). One channel starts out blocked: Roel
 Van de Paar, whose millions of automated videos read out Stack Exchange questions
 and crowd tech searches. Settings → Blocked channels unblocks it with one click. Import your own list, or unsubscribe from them. Everything the installer
 printed is also in `/var/log/librehost-yt-install.log`.
@@ -346,7 +347,7 @@ Settings → Data → **Import from another app** reads:
 | Google Takeout | YouTube → `subscriptions.csv`, `watch-history.json` |
 | Others | OPML subscription lists |
 
-Everything is added to what you have. A ticked box removes the six starter
+Everything is added to what you have. A ticked box removes the eight starter
 channels, so your own list replaces them.
 
 ## Updates

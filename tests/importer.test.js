@@ -58,7 +58,7 @@ test('files it can’t read get a plain answer', () => {
 test('starter channels on a fresh data folder; import adds and can replace them', () => {
   assert.equal(starter.addIfFresh(), true);
   assert.equal(library.subscriptions().length, starter.STARTER.length);
-  assert.equal(starter.stillSubscribed().length, 6);
+  assert.equal(starter.stillSubscribed().length, starter.STARTER.length);
   assert.deepEqual(library.blocked().map(b => b.name), ['Roel Van de Paar']);
   const r = importer.parse('subs.csv', B(`${V},x,Veritasium\nUCxxxxxxxxxxxxxxxxxxxxxx,y,Someone\n`));
   assert.equal(importer.preview(r).newSubscriptions, 1);

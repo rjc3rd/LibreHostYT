@@ -19,10 +19,10 @@ export const DEFAULTS = {
   rememberSearches: true,     // recent searches under the empty search box, kept on the VM
   // Subscriptions feed
   autoRefresh: true,
-  refreshMinutes: 60,         // each channel is checked about this often
   perChannel: 5,              // newest videos kept per channel (1-30)
   maxAgeDays: 0,              // 0 = no age limit
   subsSort: 'latest',         // Subscriptions order: 'latest' | 'popular' | 'oldest' (sorts what's already kept)
+  subsAutoRefresh: true,      // new videos go into an open Subscriptions page after a countdown; off: a count by Refresh
   // Watched videos
   watched: 'dim',             // 'hide' | 'dim'
   rememberHistory: true,
@@ -68,7 +68,7 @@ export const DEFAULTS = {
 };
 
 const LIMITS = {
-  refreshMinutes: [30, 720], perChannel: [1, 30], maxAgeDays: [0, 365], groupsUnassignedAt: [-1, 100],
+  perChannel: [1, 30], maxAgeDays: [0, 365], groupsUnassignedAt: [-1, 100],
 };
 const CHOICES = {
   theme: ['system', 'dark', 'light'], palette: ['libre', 'violet', 'ocean', 'forest', 'ember'], landing: ['subscriptions', 'home'], viewType: ['grid', 'list'], cardSize: ['smaller', 'default', 'bigger', 'biggest'],

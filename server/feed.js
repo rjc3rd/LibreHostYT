@@ -13,8 +13,13 @@ const MANUAL_COOLDOWN_MS = 15 * 60 * 1000;
 // 5 minutes of checks, which the next checks fetch again.
 const FEED_SAVE_MS = 5 * 60 * 1000;
 const KEEP_PER_CHANNEL = 30;
+// Each normal channel is checked about once an hour (fixed since Nov 27, 2026: the owner found a
+// choice of interval more confusing than useful; an hour is gentle on YouTube and fresh enough).
+const CHECK_PERIOD_MS = 60 * 60 * 1000;
 
-const state = { running: false, done: 0, total: 0, manualAt: 0, lastCheckAt: 0, timer: null };
+// newAt: when a check last found a video id it had never seen. The Subscriptions page asks for
+// the status once a minute and fetches the whole feed only when this moved (owner, Nov 27).
+const state = { running: false, done: 0, total: 0, manualAt: 0, lastCheckAt: 0, newAt: 0, timer: null };
 
 function feedData() { return store.load('feed', { channels: {} }); }
 
@@ -62,6 +67,7 @@ export async function checkChannel(id) {
     out.firstSeen = o?.firstSeen || now;
     return out;
   });
+  if (merged.some(v => !old.has(v.id))) state.newAt = now;
   data.channels[id] = { checkedAt: now, via, error: '', fails: 0, videos: merged };
   store.saveSoon('feed', data, FEED_SAVE_MS);
   await fillPicture(sub);
@@ -98,7 +104,7 @@ export function channelPace(ch, periodMs) {
 
 function due(s) {
   const data = feedData();
-  const period = s.refreshMinutes * 60 * 1000;
+  const period = CHECK_PERIOD_MS;
   const now = Date.now();
   return library.subscriptions()
     .map(x => {
@@ -176,7 +182,7 @@ export function status() {
   const subs = library.subscriptions();
   const checked = subs.map(s => data.channels[s.id]?.checkedAt || 0);
   const failing = subs.filter(s => data.channels[s.id]?.error).map(s => ({ id: s.id, name: s.name, error: data.channels[s.id].error }));
-  const period = settings.get().refreshMinutes * 60000;
+  const period = CHECK_PERIOD_MS;
   const pace = { busy: 0, normal: 0, quiet: 0 };
   for (const s of subs) pace[channelPace(data.channels[s.id], period).kind]++;
   return {
@@ -184,6 +190,7 @@ export function status() {
     lastUpdated: checked.length ? Math.max(...checked) : 0,
     oldestCheck: checked.length ? Math.min(...checked) : 0,
     nextManualAt: state.manualAt ? state.manualAt + MANUAL_COOLDOWN_MS : 0,
+    newAt: state.newAt,
     failing,
   };
 }

@@ -1,6 +1,7 @@
-// A brand-new install isn't empty: six popular, general-interest channels are
-// subscribed from the start (the project owner's final list, Nov 24, 2026; they
-// also fill the README screenshots). Only on
+// A brand-new install isn't empty: eight popular, general-interest channels are
+// subscribed from the start (the project owner's list of Nov 24, 2026, which also fills the
+// README screenshots, plus NetworkChuck and Wolfgang's Channel, added Nov 27 after the owner
+// invited both to try the app). Only on
 // a fresh data folder; an existing install never gets them on an update.
 // Settings → Import can remove them so an imported list replaces them.
 import fs from 'node:fs';
@@ -17,6 +18,8 @@ export const STARTER = [
   { id: 'UCMiJRAwDNSNzuYeN2uWa0pA', name: 'Mrwhosetheboss' },
   { id: 'UCFhXFikryT4aFcLkLw2LBLA', name: 'NileRed' },
   { id: 'UCHnyfMqiRRG1u-2MsSQLbXA', name: 'Veritasium' },
+  { id: 'UC9x0AN7BWHpCDHSm9NiJFJQ', name: 'NetworkChuck' },
+  { id: 'UCsnGwSIHyoYN0kiINAGUKxg', name: 'Wolfgang\'s Channel' },
 ];
 const IDS = new Set(STARTER.map(s => s.id));
 

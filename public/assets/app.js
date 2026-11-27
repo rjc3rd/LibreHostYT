@@ -1169,6 +1169,9 @@ function pageHead(iconName, text, ...right) {
 async function viewSubscriptions(view, alive) {
   const status = h('span', { class: 'meta' });
   const refreshBtn = h('button', { class: 'btn', onclick: refresh }, icon('refresh'), 'Refresh');
+  // New videos the VM found while this page is open (owner, Nov 27): a count right before
+  // Refresh, shown only when there is something new. Clicking it adds them in place.
+  const newPill = h('button', { class: 'btn newpill', hidden: true, onclick: () => showNew(true) });
   // Sorts only the videos already kept (your per-channel and age limits); nothing extra is fetched.
   // Popular uses the view count seen at the channel's last check.
   const sortBar = h('div', { class: 'seg pill', role: 'group', 'aria-label': 'Sort videos' });
@@ -1185,7 +1188,7 @@ async function viewSubscriptions(view, alive) {
     if (k === 'oldest') return [...items].sort((a, b) => (a.published || 0) - (b.published || 0));
     return [...items].sort((a, b) => (b.published || 0) - (a.published || 0));
   };
-  view.append(pageHead('rss', 'Subscriptions', status, sortBar, refreshBtn));
+  view.append(pageHead('rss', 'Subscriptions', status, sortBar, newPill, refreshBtn));
   // Groups: the picker row and a quiet line about unassigned channels mixed in.
   const picker = groupsOn() ? groupPicker() : null;
   const mixLine = h('p', { class: 'gmix', hidden: true });
@@ -1196,10 +1199,9 @@ async function viewSubscriptions(view, alive) {
     if (show) put(mixLine, `Also showing ${n.toLocaleString('en-US')} channel${n === 1 ? '' : 's'} with no group · `, h('a', { href: '/channels?group=unassigned', 'data-link': true }, 'Sort them'));
   };
   if (picker) { view.append(picker, mixLine); drawMix(); }
-  const notice = h('div', { class: 'notice', hidden: true });
   const body = h('div', {}, skeletonGrid());
-  view.append(notice, body);
-  const onPick = () => { picker?.redraw(); drawMix(); paint(); window.scrollTo({ top: 0 }); };
+  view.append(body);
+  const onPick = () => { picker?.redraw(); drawMix(); paint(); drawPill(); tryAuto(); window.scrollTo({ top: 0 }); };
   const onChanged = e => { drawMix(); if (e.detail?.undo) paint(); };
   // After the group list closes, cards of a channel that no longer belongs here leave.
   const onClosed = e => { const id = e.detail?.channel; if (id && !channelShown(id)) body.querySelectorAll(`.card[data-feed][data-channel="${CSS.escape(id)}"]`).forEach(el => el.remove()); };
@@ -1210,19 +1212,22 @@ async function viewSubscriptions(view, alive) {
   document.addEventListener('groups-menu-closed', onClosed);
   onLeave(() => { picker?.stop(); document.removeEventListener('groups-list', onList); document.removeEventListener('groups-pick', onPick); document.removeEventListener('groups-changed', onChanged); document.removeEventListener('groups-menu-closed', onClosed); });
 
-  let shownCount = 0;
   let items = [];
+  let pending = null;   // the newer feed, waiting for the pill or for a quiet moment
+  let seenNewAt = 0;    // the VM's "new video found" time the shown list already covers
   async function draw() {
     const r = await api('/feed');
     if (!alive()) return;
     S.feed = r.status;
     showStatus(r.status);
     items = r.items;
+    seenNewAt = r.status.newAt || 0;
+    pending = null;
     paint();
+    drawPill();
   }
-  function paint() {
+  function paint(fresh) {
     const r = { items: sorted(items.filter(v => channelShown(v.channelId))), status: S.feed };
-    shownCount = r.items.length;
     if (!r.items.length && items.length && groupsOn() && pickNow().length) {
       const names = pickNow().map(x => x === 'unassigned' ? 'Unassigned' : groupName(x));
       body.replaceChildren(h('div', { class: 'empty' },
@@ -1235,8 +1240,130 @@ async function viewSubscriptions(view, alive) {
       body.replaceChildren(h('div', { class: 'empty' },
         h('h2', {}, S.subs.length ? (r.status.lastUpdated ? 'You’re all caught up' : 'Getting your videos…') : 'No subscriptions yet'),
         h('p', {}, S.subs.length ? (r.status.lastUpdated ? 'There are no new videos from your channels. Watched videos are hidden, which you can change in Settings.' : 'Your channels are being checked now. Their videos will appear here as they come in.') : 'Find a channel with the search box, then press Subscribe.')));
-    } else body.replaceChildren(videoGrid(r.items, { feed: true }));
+    } else {
+      body.replaceChildren(videoGrid(r.items, { feed: true }));
+      if (fresh?.size) body.querySelectorAll('.card[data-id]').forEach(el => { if (fresh.has(el.dataset.id)) el.classList.add('fresh'); });
+    }
   }
+
+  // Videos in the newer feed that the page doesn't show yet (in the groups picked now).
+  const newOnes = () => {
+    if (!pending) return [];
+    const have = new Set(items.map(v => v.id));
+    return pending.filter(v => !have.has(v.id) && channelShown(v.channelId));
+  };
+  function drawPill() {
+    const n = newOnes().length;
+    newPill.hidden = !n;
+    if (n) put(newPill, h('i', { class: 'newdot', 'aria-hidden': 'true' }), `${n.toLocaleString('en-US')} new video${n === 1 ? '' : 's'}`);
+    newPill.title = S.settings.subsAutoRefresh ? 'These are added automatically when the page is still, or right away if you click.' : 'Add them to the top of the list';
+  }
+  function showNew(clicked) {
+    if (!pending || (clicked && countdown?.committed)) return;
+    if (clicked) stopCountdown();
+    const fresh = new Set(newOnes().map(v => v.id));
+    items = pending; pending = null;
+    closeMenu(); stopPreview();
+    paint(fresh); drawPill();
+    if (clicked) window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  // Asks the VM for the newer feed when its "new video found" time moved past ours.
+  async function fetchNew() {
+    const r = await api('/feed').catch(() => null);
+    if (!r || !alive()) return;
+    S.feed = r.status;
+    seenNewAt = r.status.newAt || 0;
+    // Kept even when none of them are in the groups picked now: picking another group shows them.
+    pending = r.items;
+    drawPill();
+    if (S.settings.subsAutoRefresh) tryAuto();
+  }
+
+  // Once a minute, while this tab is showing, a small status request.
+  let watchTimer = null;
+  function watch() {
+    clearTimeout(watchTimer);
+    watchTimer = setTimeout(async () => {
+      if (!alive()) return;
+      if (!document.hidden && !S.feed?.running) {
+        const st = await api('/feed/status').catch(() => null);
+        if (!alive()) return;
+        if (st && !st.running && (st.newAt || 0) > seenNewAt) await fetchNew();
+      }
+      watch();
+    }, 60000);
+  }
+  const onVisible = () => { if (!document.hidden && alive()) { clearTimeout(watchTimer); watchTimer = setTimeout(watch, 1000); } };
+  document.addEventListener('visibilitychange', onVisible);
+
+  // Automatic mode adds the videos only at a safe moment, so the grid doesn't move just as
+  // someone clicks (owner, Nov 27): 2 still seconds, then Refresh turns red and counts 3, 2, 1
+  // in place of its icon (and can't be clicked meanwhile). Still means no mouse movement,
+  // click, scroll or key press; also the list near the top and sorted by Latest, no menu open,
+  // no hover preview playing and no Refresh running. Any of those during the countdown cancels
+  // it, except in its last quarter second: then it is committed, and clicks on the videos are
+  // ignored from that moment until a quarter second after they move. Until then the pill shows
+  // the count, and a click on it adds them at once.
+  const STILL_MS = 2000, COUNT_FROM = 3, COMMIT_MS = 250, BLOCK_AFTER_MS = 250;
+  let lastActive = Date.now();
+  let countdown = null;   // { timers, committed }
+  let blockUntil = 0;     // clicks on the videos are ignored until then
+  const active = () => {
+    lastActive = Date.now();
+    if (countdown && !countdown.committed) { stopCountdown(); tryAuto(); }
+  };
+  const ACTIVITY = ['mousemove', 'pointerdown', 'wheel', 'scroll', 'keydown', 'touchstart'];
+  for (const ev of ACTIVITY) window.addEventListener(ev, active, { passive: true, capture: true });
+  const swallow = e => {
+    if (Date.now() < blockUntil && body.contains(e.target)) { e.preventDefault(); e.stopPropagation(); }
+  };
+  for (const ev of ['click', 'auxclick', 'contextmenu']) window.addEventListener(ev, swallow, true);
+  const refreshFace = [...refreshBtn.childNodes];
+  function stopCountdown() {
+    if (!countdown) return;
+    countdown.timers.forEach(clearTimeout);
+    countdown = null;
+    refreshBtn.classList.remove('counting');
+    refreshBtn.removeAttribute('aria-disabled');
+    refreshBtn.style.minWidth = '';
+    refreshBtn.replaceChildren(...refreshFace);
+    showStatus(S.feed || {});
+  }
+  function startCountdown() {
+    const n = h('span', { class: 'count-n', 'aria-hidden': 'true' });
+    refreshBtn.style.minWidth = `${refreshBtn.offsetWidth}px`;
+    refreshBtn.classList.add('counting');
+    refreshBtn.setAttribute('aria-disabled', 'true');
+    refreshBtn.title = 'New videos are about to be added. Move the mouse to wait.';
+    refreshBtn.replaceChildren(n, 'Refresh');
+    const timers = [];
+    countdown = { timers, committed: false };
+    for (let i = 0; i < COUNT_FROM; i++) timers.push(setTimeout(() => { n.textContent = String(COUNT_FROM - i); }, i * 1000));
+    const end = COUNT_FROM * 1000;
+    timers.push(setTimeout(() => { countdown.committed = true; blockUntil = Infinity; }, end - COMMIT_MS));
+    timers.push(setTimeout(() => {
+      stopCountdown();
+      if (alive()) showNew(false);
+      blockUntil = Date.now() + BLOCK_AFTER_MS;
+    }, end));
+  }
+  let autoTimer = null;
+  function tryAuto() {
+    clearTimeout(autoTimer);
+    if (countdown) return;
+    if (!alive() || !newOnes().length || !S.settings.subsAutoRefresh) return;
+    const stillFor = Date.now() - lastActive;
+    const ready = window.scrollY < 300 && (S.settings.subsSort || 'latest') === 'latest' && !openMenu && !pv.card && !S.feed?.running;
+    if (ready && stillFor >= STILL_MS) startCountdown();
+    else autoTimer = setTimeout(tryAuto, ready ? STILL_MS - stillFor + 50 : 1000);
+  }
+  onLeave(() => {
+    clearTimeout(watchTimer); clearTimeout(autoTimer); stopCountdown(); blockUntil = 0;
+    document.removeEventListener('visibilitychange', onVisible);
+    for (const ev of ACTIVITY) window.removeEventListener(ev, active, { capture: true });
+    for (const ev of ['click', 'auxclick', 'contextmenu']) window.removeEventListener(ev, swallow, true);
+  });
 
   // No "Updated … ago" line (owner, Nov 25: clutter; Refresh is there when wanted). Only
   // the count while channels are being checked.
@@ -1249,6 +1376,7 @@ async function viewSubscriptions(view, alive) {
   // Refresh checks every channel, so it works once every 15 minutes. A click inside that
   // time says so instead of doing nothing; channels are still checked in the background.
   async function refresh() {
+    if (countdown) return;   // red and counting down: new videos are about to be added
     const wait = (S.feed?.nextManualAt || 0) - Date.now();
     if (wait > 0) { toast(refreshWait(wait)); return; }
     const st = await api('/feed/refresh', {});
@@ -1257,8 +1385,8 @@ async function viewSubscriptions(view, alive) {
   }
   const refreshWait = ms => { const m = Math.max(1, Math.ceil(ms / 60000)); return `Your channels were refreshed a moment ago. Refresh can be used again in ${m} minute${m > 1 ? 's' : ''}, and your channels keep being checked in the background until then.`; };
 
-  // While a refresh runs, only the status line updates. New videos wait for a
-  // click, so the grid never moves under the owner.
+  // While a refresh runs, only the status line updates. Afterwards the new videos go to the
+  // pill (or in by themselves in automatic mode), so the grid never moves under a click.
   let timer = null;
   function poll() {
     clearTimeout(timer);
@@ -1269,22 +1397,14 @@ async function viewSubscriptions(view, alive) {
       S.feed = st;
       showStatus(st);
       if (st.running) poll();
-      else {
-        const r = await api('/feed');
-        if (!alive()) return;
-        const now = r.items.filter(v => channelShown(v.channelId));
-        const first = sorted(now)[0];
-        if (now.length !== shownCount || first && !body.querySelector(`.card[data-id="${CSS.escape(first.id)}"]`)) {
-          notice.hidden = false;
-          notice.replaceChildren(h('strong', {}, 'New videos are ready.'), h('button', { class: 'btn primary', onclick: () => { notice.hidden = true; draw(); } }, 'Show them'));
-        }
-      }
+      else await fetchNew();
     }, 3000);
   }
   onLeave(() => clearTimeout(timer));
 
   await draw();
   if (S.feed.running) poll();
+  watch();
 }
 
 // ---------------- Home ----------------
@@ -1727,6 +1847,13 @@ async function viewChannel(view, alive, id) {
     else await blockChannel(chan);
     blockBtn.replaceChildren(icon('block'), S.blocked.some(b => b.id === id) ? 'Unblock' : 'Block');
   });
+  // With groups on, the channel's groups right after Subscribed, as on the watch page, so a
+  // channel can be subscribed and sorted into a group without leaving its page (owner, Nov 27).
+  const tag = groupsOn() ? groupTag(c.id, c.name) : null;
+  if (tag) { tag.classList.add('big'); tag.hidden = !subscribed(c.id); }
+  const onSubs = e => { if (e.detail !== c.id) return; setSubBtn(subBtn, chan); if (tag) { tag.hidden = !subscribed(c.id); fillTag(tag); if (tag.hidden && openMenu?.btn === tag) closeMenu(); } };
+  document.addEventListener('subs-changed', onSubs);
+  onLeave(() => document.removeEventListener('subs-changed', onSubs));
   const meta = [c.handle, S.settings.showSubscribers ? c.subscribers : ''].filter(Boolean).join(' • ');
   const prep = list => list.map(v => ({ ...v, channelId: c.id, channelName: c.name, avatar: '' }));
   let grid = videoGrid(prep(c.videos));
@@ -1823,7 +1950,7 @@ async function viewChannel(view, alive, id) {
   put(view,
     c.banner && !S.settings.dataSaver ? h('div', { class: 'banner' }, img(c.banner)) : null,
     h('div', { class: 'chan-head' }, img(c.avatar), h('div', { class: 't' }, h('h1', {}, c.name), meta ? h('div', { class: 'm' }, meta) : null, c.description ? h('div', { class: 'd' }, c.description) : null),
-      h('div', { class: 'toolbar' }, (c.sorts || []).length > 1 ? sortBar : null, subBtn, blockBtn)),
+      h('div', { class: 'toolbar' }, (c.sorts || []).length > 1 ? sortBar : null, subBtn, tag, blockBtn)),
     isBlocked ? h('div', { class: 'notice' }, 'You blocked this channel, so its videos are hidden everywhere else.') : null,
     tabs.length > 1 ? tabBar : null,
     gridSlot, moreRow);
@@ -1989,10 +2116,12 @@ async function viewSearch(view, alive, q) {
 // ---------------- Settings ----------------
 function viewSettings(view) {
   const s = () => S.settings;
-  const sw = (key, label, desc) => {
+  const sw = (key, label, desc, onChange) => {
     const b = h('button', { class: 'switch', role: 'switch', 'aria-checked': String(!!s()[key]), 'aria-label': label });
-    b.addEventListener('click', async () => { const v = !s()[key]; b.setAttribute('aria-checked', String(v)); await saveSetting({ [key]: v }); });
-    return h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, label), desc ? h('div', { class: 'd' }, desc) : null), b);
+    b.addEventListener('click', async () => { const v = !s()[key]; b.setAttribute('aria-checked', String(v)); onChange?.(v); await saveSetting({ [key]: v }); });
+    const row = h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, label), desc ? h('div', { class: 'd' }, desc) : null), b);
+    row.switchEl = b;
+    return row;
   };
   const seg = (key, label, options, desc) => {
     const wrap = h('div', { class: 'seg', role: 'group', 'aria-label': label });
@@ -2020,15 +2149,15 @@ function viewSettings(view) {
     const name = c => { try { return names?.of(c) || c; } catch { return c; } };
     const codes = [...new Set([...REGIONS, s().region])];
     const opts = codes.map(c => [c, name(c)]).sort((a, b) => a[1].localeCompare(b[1]));
-    return select('region', 'Region', opts, 'Which country’s YouTube the app asks for. It mostly changes Home and the search suggestions, because search results depend more on your own address. Subscriptions are not affected.');
+    return select('region', 'Region', opts, 'Choose which country’s YouTube the app uses. This mostly changes Home and the search suggestions, because search results depend more on your own internet address. Subscriptions stay the same.');
   };
   // Color themes, each previewed in dark and light (the same ones as Libre Host Panel).
   const palettes = () => {
-    const list = [['libre', 'Libre', 'Clear blue on pure, neutral grays.'],
-      ['violet', 'Violet', 'Violet accents on cool slate.'],
-      ['ocean', 'Ocean', 'Cyan accents on deep navy and cool whites.'],
-      ['forest', 'Forest', 'Fresh green on soft woodland neutrals.'],
-      ['ember', 'Ember', 'Copper accents on warm charcoal and ivory.']];
+    const list = [['libre', 'Libre', 'Blue on neutral grays.'],
+      ['violet', 'Violet', 'Violet on cool slate grays.'],
+      ['ocean', 'Ocean', 'Cyan on deep navy and cool white.'],
+      ['forest', 'Forest', 'Green on soft, earthy browns and creams.'],
+      ['ember', 'Ember', 'Copper on warm charcoal and ivory.']];
     const grid = h('div', { class: 'palettes', role: 'group', 'aria-label': 'Color theme' });
     const mini = (key, mode) => h('span', { class: 'pv', dataset: { palette: key, theme: mode } },
       h('span', { class: 'pv-rail' }, h('i'), h('i'), h('i')),
@@ -2039,7 +2168,7 @@ function viewSettings(view) {
       h('span', { class: 'pname' }, h('strong', {}, name), h('span', {}, (s().palette || 'libre') === key ? 'Selected' : '')),
       h('span', { class: 'pdesc' }, desc))));
     draw();
-    return h('div', { class: 'row col' }, h('div', { class: 'l' }, h('div', {}, 'Colors'), h('div', { class: 'd' }, 'Each color theme comes in dark and light, and the Theme setting above picks which one shows.')), grid);
+    return h('div', { class: 'row col' }, h('div', { class: 'l' }, h('div', {}, 'Colors'), h('div', { class: 'd' }, 'Each color theme has a dark and a light version, and the Theme setting chooses which one you see.')), grid);
   };
   const section = (name, hint, ...rows) => h('section', {}, h('h2', {}, name), hint ? h('p', { class: 'hint' }, hint) : null, ...rows);
   const updatesBox = updatesSection(sw);
@@ -2048,14 +2177,14 @@ function viewSettings(view) {
   const blockedChips = h('div', { class: 'chips' });
   const drawBlocked = () => blockedChips.replaceChildren(...(S.blocked.length ? S.blocked.map(b => h('span', { class: 'chip' }, img(b.avatar), h('a', { href: `/channel/${b.id}`, 'data-link': true }, b.name),
     subscribed(b.id) ? h('span', { class: 'meta', title: 'You subscribe to this channel, so it still shows in Subscriptions' }, 'subscribed') : null,
-    h('button', { 'aria-label': `Unblock ${b.name}`, title: 'Unblock', onclick: async () => { S.blocked = (await api('/unblock', { id: b.id })).blocked; drawBlocked(); toast(`${b.name} unblocked`); } }, icon('x')))) : [h('span', { class: 'meta' }, 'No channels are blocked. To block one, use ⋮ on any video → Don’t show videos from this channel.')]));
+    h('button', { 'aria-label': `Unblock ${b.name}`, title: 'Unblock', onclick: async () => { S.blocked = (await api('/unblock', { id: b.id })).blocked; drawBlocked(); toast(`${b.name} unblocked`); } }, icon('x')))) : [h('span', { class: 'meta' }, 'No channels are blocked. To block one, open the ⋮ menu on any video and choose Don’t show videos from this channel.')]));
   drawBlocked();
 
   // Blocked words
   const wordChips = h('div', { class: 'chips' });
-  const wordInput = h('input', { class: 'input', placeholder: 'e.g. reaction, prank, unboxing', 'aria-label': 'Hide videos whose titles contain' });
+  const wordInput = h('input', { class: 'input', placeholder: 'For example: reaction, prank, unboxing', 'aria-label': 'Hide videos whose titles contain' });
   const drawWords = () => wordChips.replaceChildren(...(s().blockedWords.length ? s().blockedWords.map(w => h('span', { class: 'chip text' }, w,
-    h('button', { 'aria-label': `Remove ${w}`, onclick: async () => { await saveSetting({ blockedWords: s().blockedWords.filter(x => x !== w) }); drawWords(); } }, icon('x')))) : [h('span', { class: 'meta' }, 'None.')]));
+    h('button', { 'aria-label': `Remove ${w}`, onclick: async () => { await saveSetting({ blockedWords: s().blockedWords.filter(x => x !== w) }); drawWords(); } }, icon('x')))) : [h('span', { class: 'meta' }, 'No words are added yet.')]));
   drawWords();
   // Several at once: "reaction, prank, unboxing" adds three. Repeats are dropped.
   const addWord = async e => {
@@ -2069,7 +2198,7 @@ function viewSettings(view) {
   };
 
   // Start fresh
-  const freshBox = h('div', { class: 'confirm', hidden: true }, h('span', {}, 'YouTube will forget what this app has watched, and Home will stay empty until you watch a video.'),
+  const freshBox = h('div', { class: 'confirm', hidden: true }, h('span', {}, 'YouTube forgets what you have watched in this app, and Home stays empty until you watch a video.'),
     h('button', { class: 'btn primary', onclick: async () => { await api('/home/reset', {}); freshBox.hidden = true; toast('Home will start fresh.'); } }, 'Start fresh'),
     h('button', { class: 'btn quiet', onclick: () => freshBox.hidden = true }, 'Cancel'));
 
@@ -2152,20 +2281,20 @@ function viewSettings(view) {
     });
 
     return [
-      row('Import from another app', 'FreeTube (subscriptions, history or settings file), NewPipe (subscriptions export), Google Takeout (subscriptions.csv, watch-history.json) or an OPML list. Everything is added to what you have, and a copy of your current data is saved first.',
+      row('Import from another app', 'Reads a file from FreeTube (subscriptions, history or settings), NewPipe (a subscriptions export), Google Takeout (subscriptions.csv or watch-history.json) or an OPML list. Channels and history are added to what you already have, and settings from the file replace yours. A copy of your current data is saved first.',
         importIn, h('button', { class: 'btn', onclick: () => importIn.click() }, icon('upload'), 'Choose file…')),
-      row('Download a copy', 'Everything in one file: subscriptions and their groups, blocked channels, history, saved videos, searches and settings.',
+      row('Download a copy', 'Saves everything in one file: your subscriptions and their groups, blocked channels, history, saved videos, searches and settings.',
         h('a', { class: 'btn', href: '/api/export', download: `librehost-yt-${day}.json` }, 'Download')),
-      row('Download one part', 'Subscriptions also come in a list FreeTube and NewPipe can import.',
+      row('Download one part', 'Saves one part on its own. Subscriptions also come as a list that FreeTube and NewPipe can import.',
         dl('subscriptions-newpipe', 'Subscriptions (FreeTube/NewPipe)', 'subscriptions-newpipe'), dl('subscriptions', 'Subscriptions', 'subscriptions'),
         dl('history', 'History', 'history'), dl('settings', 'Settings', 'settings')),
-      row('Restore from a copy', 'Use a file downloaded here (all or one part) or a NewPipe subscriptions list. You then choose whether to add what is missing or to replace your data.',
+      row('Restore from a copy', 'Reads a file you downloaded here, whole or one part, or a NewPipe subscriptions list. You then choose whether to add what is missing or to replace your data with the file’s copy.',
         fileIn, h('button', { class: 'btn', onclick: () => fileIn.click() }, 'Choose file…')),
-      row('Clear history', 'Watched videos will show in Subscriptions again.',
+      row('Clear history', 'Removes every video from your history, so watched videos show in Subscriptions again.',
         h('button', { class: 'btn quiet danger', onclick: () => show(ask('Remove every video from your history?', 'Clear history', true, async () => { await api('/history/clear', {}); toast('History cleared'); })) }, icon('trash'), 'Clear')),
       row('Clear search history', null,
         h('button', { class: 'btn quiet danger', onclick: async () => { await api('/searches/clear', {}); toast('Search history cleared'); } }, icon('trash'), 'Clear')),
-      row('Remove all subscriptions', 'This is for starting over. A copy is saved first, and you can undo it.',
+      row('Remove all subscriptions', 'This is for starting over. A copy of your subscriptions is saved first, and you can undo it.',
         h('button', { class: 'btn danger', onclick: () => show(ask(`Remove all ${S.subs.length.toLocaleString('en-US')} subscriptions?`, 'Remove all', true, async () => {
           const r = await api('/subscriptions/remove-all', {});
           S.subs = []; drawRail();
@@ -2212,14 +2341,14 @@ function viewSettings(view) {
       } }, newInp, h('button', { class: 'btn', type: 'submit' }, icon('plus'), 'Add group'));
       extra.replaceChildren(
         h('div', { class: 'row col' }, h('div', { class: 'l' }, h('div', {}, 'Your groups'),
-          h('div', { class: 'd' }, S.groups.length ? 'Rename a group by editing its name. Deleting a group keeps its channels subscribed; channels with no other group become unassigned.' : 'There are no groups yet. Every channel is unassigned and shows everywhere.')),
+          h('div', { class: 'd' }, S.groups.length ? 'To rename a group, edit its name. When you delete a group, its channels stay subscribed, and any channel that is in no other group becomes unassigned.' : 'There are no groups yet, so every channel is unassigned and shows in every list.')),
           rows.length ? h('div', { class: 'glist' }, rows) : null,
           S.groups.length > 1 ? h('p', { class: 'meta' }, 'The row at the top of Subscriptions shows the groups in this order. Drag them there to change it, or ',
             h('button', { class: 'linkish', type: 'button', onclick: sortGroupsAZ }, 'sort them A–Z'), '.') : null,
           add,
-          h('p', { class: 'meta' }, h('a', { href: '/channels', 'data-link': true }, 'Sort channels on the Channels page'), ` · ${unassignedCount().toLocaleString('en-US')} unassigned`)),
-        sw('groupsShowUnassigned', 'Include unassigned channels when you pick a group', 'When you pick a group at the top of Subscriptions, Unassigned is ticked too, so channels you have not sorted yet stay in sight. Untick it there to hide them.'),
-        sw('groupsOnCards', 'Show the group on video cards', 'A tag under each video in Subscriptions shows the channel’s groups. Click it to change them.'));
+          h('p', { class: 'meta' }, 'To put channels into groups, use the ', h('a', { href: '/channels', 'data-link': true }, 'Channels page'), `. ${unassignedCount() === 1 ? 'One channel is' : `${unassignedCount().toLocaleString('en-US')} channels are`} unassigned.`)),
+        sw('groupsShowUnassigned', 'Include unassigned channels when you pick a group', 'When you pick a group at the top of Subscriptions, Unassigned is ticked as well, so channels you have not sorted yet stay in view. To hide them, untick Unassigned there.'),
+        sw('groupsOnCards', 'Show the group on video cards', 'A tag under each video in Subscriptions shows which groups its channel is in. Click the tag to change them.'));
     };
     drawExtra();
     // A new order (sorted here, or Undo in the toast) shows at once.
@@ -2232,68 +2361,73 @@ function viewSettings(view) {
       extra);
   };
 
+  // Auto-refresh only shows what the VM's checks find, so it is greyed out while they are off.
+  const autoRow = sw('subsAutoRefresh', 'Auto-refresh Subscriptions page', 'New videos appear on the open page after a short countdown on the Refresh button. When this is off, a button next to Refresh shows how many are waiting.');
+  const dimAuto = on => { autoRow.classList.toggle('dim', !on); autoRow.switchEl.disabled = !on; };
+  const checkRow = sw('autoRefresh', 'Check YouTube for new videos', 'Your VM looks at each channel about once an hour, one at a time. When this is off, only the Refresh button checks.', dimAuto);
+  dimAuto(s().autoRefresh);
   view.append(pageHead('sliders', 'Settings'), h('div', { class: 'settings' },
     updatesBox,
     section('Appearance', null,
-      seg('theme', 'Theme', [['system', 'Match browser'], ['dark', 'Dark'], ['light', 'Light']]),
+      seg('theme', 'Theme', [['system', 'Match browser'], ['dark', 'Dark'], ['light', 'Light']], 'Match browser follows the dark or light setting of your browser or computer.'),
       palettes(),
-      seg('viewType', 'Video layout', [['grid', 'Grid'], ['list', 'List']]),
-      seg('cardSize', 'Thumbnail size', [['smaller', 'Smaller'], ['default', 'Default'], ['bigger', 'Bigger'], ['biggest', 'Biggest']], 'Bigger thumbnails fit fewer across, and the number follows the window size. Channel pictures on the Channels page follow this setting too; Up Next keeps its own size.'),
-      seg('landing', 'Open on', [['subscriptions', 'Subscriptions'], ['home', 'Home']]),
-      sw('showExplore', 'Explore page', 'News, Sports, Live and Music from YouTube’s topic pages, which are the same for everyone in your region. Turn this off to remove Explore from the side bar.'),
+      seg('viewType', 'Video layout', [['grid', 'Grid'], ['list', 'List']], 'Grid shows videos in rows of thumbnails. List shows one video per line, with its details beside the thumbnail.'),
+      seg('cardSize', 'Thumbnail size', [['smaller', 'Smaller'], ['default', 'Default'], ['bigger', 'Bigger'], ['biggest', 'Biggest']], 'Bigger thumbnails fit fewer videos in each row, and the width of the window decides how many fit. Channel pictures on the Channels page change with this setting too, but Up Next keeps its own size.'),
+      seg('landing', 'Open on', [['subscriptions', 'Subscriptions'], ['home', 'Home']], 'The page you see when you open the app.'),
+      sw('showExplore', 'Explore page', 'Adds an Explore page with News, Sports, Live and Music from YouTube’s topic pages, which are the same for everyone in your region. When this is off, Explore is not in the side bar.'),
       regionRow(),
-      sw('railLabels', 'Side bar labels', 'Shows names next to the side bar icons.'),
-      sw('showRailAvatars', 'Channel pictures in the side bar'),
-      sw('markSubscribed', 'Mark subscribed channels', 'Shows a small icon after the channel name on every video from a channel you follow.'),
-      sw('calmTitles', 'Calm titles', 'Tones down ALL-CAPS words and repeated !!! in titles.')),
-    section('Subscriptions feed', 'The VM keeps checking your channels in the background, one at a time, so the feed is fresh whenever you open it. Busy channels are checked three times as often; channels with nothing new in 30 days six times less often. Refresh checks them all now and can be used every 15 minutes.',
-      sw('autoRefresh', 'Check channels automatically'),
-      select('refreshMinutes', 'Check normal channels about every', [[30, '30 minutes'], [60, 'hour'], [120, '2 hours'], [240, '4 hours'], [480, '8 hours'], [720, '12 hours']]),
-      range('perChannel', 'Videos per channel', 1, 30, 'How many of each channel’s newest videos are shown.'),
-      select('maxAgeDays', 'Only show videos from the last', [[0, 'Any time'], [3, '3 days'], [7, 'week'], [14, '2 weeks'], [30, 'month'], [90, '3 months']])),
+      sw('railLabels', 'Side bar labels', 'Shows the name of each page next to its icon in the side bar.'),
+      sw('showRailAvatars', 'Channel pictures in the side bar', 'Shows the pictures of the channels you subscribe to under the side bar icons, so you can open a channel in one click.'),
+      sw('markSubscribed', 'Mark subscribed channels', 'Shows a small icon after the channel name on every video from a channel you subscribe to.'),
+      sw('calmTitles', 'Calm titles', 'Shows words written in ALL CAPS with only a capital first letter, and turns !!! or ??? into a single mark.')),
+    section('Subscriptions feed', 'Your VM can keep checking your channels on YouTube in the background, so new videos are ready without pressing Refresh. The Refresh button checks them all right away, but only once every 15 minutes, so YouTube doesn’t mistake your VM for a bot and block it.',
+      checkRow,
+      autoRow,
+      range('perChannel', 'Videos per channel', 1, 30, 'How many of each channel’s newest videos Subscriptions shows.'),
+      select('maxAgeDays', 'Only show videos from the last', [[0, 'Any time'], [3, '3 days'], [7, 'week'], [14, '2 weeks'], [30, 'month'], [90, '3 months']], 'Older videos are left out of Subscriptions.')),
     groupsSection(),
     section('Watched videos', null,
-      seg('watched', 'Watched videos in Subscriptions', [['hide', 'Hide'], ['dim', 'Show dimmed']], 'Dimmed videos show a bar with how far you got in them.'),
-      sw('rememberHistory', 'Remember what I watch'),
-      sw('resume', 'Resume where I stopped')),
+      seg('watched', 'Watched videos in Subscriptions', [['hide', 'Hide'], ['dim', 'Show dimmed']], 'A dimmed video has a thin bar along the bottom of its thumbnail that shows how much of it you have watched.'),
+      sw('rememberHistory', 'Remember what I watch', 'Keeps a history of the videos you watch and how far you got. When this is off, new videos are not added to your history.'),
+      sw('resume', 'Resume where I stopped', 'A video you have started opens at the point where you stopped watching it.')),
     section('Data saver', null,
-      sw('dataSaver', 'Data saver', 'For mobile data: small thumbnails, no channel banners, a smaller player (YouTube then tends to pick a lower quality; the player’s gear sets one exactly), and the next video never starts by itself. Theater mode comes back when this is off.')),
+      sw('dataSaver', 'Data saver', 'Uses less data, for example on a phone’s mobile connection. Thumbnails are smaller, channel banners are left out, the next video never starts automatically, and the player is smaller, so YouTube usually picks a lower quality. To choose an exact quality, use the gear button in the player. When this is off, theater mode comes back.')),
     section('Player', null,
-      sw('theater', 'Theater mode', 'A wide player, with the details below it.'),
+      sw('theater', 'Theater mode', 'Makes the player as wide as the page, with Up Next below it.'),
       sw('autoplay', 'Start playing when a video opens'),
-      sw('hoverPreview', 'Play videos on hover', 'Rest the mouse on a thumbnail and the video plays right there, muted, with sound and captions buttons and a progress bar (youtube.com calls this Inline playback). Click it to open the video where the preview got to. Off with Data saver and on touch screens.'),
-      sw('autoplayNext', 'Play the next video when one ends', 'The next video is the first unwatched one in Up Next.')),
+      sw('hoverPreview', 'Play videos on hover', 'When you rest the mouse on a thumbnail, the video plays there without sound, and clicking it opens the video at the point the preview reached. YouTube calls this inline playback. It does not work with Data saver on or on touch screens.'),
+      sw('autoplayNext', 'Play the next video when one ends', 'The app plays the first video in Up Next that you have not watched yet.')),
     section('Search', null,
       sw('searchSuggestions', 'Search suggestions', 'Shows YouTube’s suggested searches as you type. To get them, your VM sends what you type to YouTube.'),
-      sw('rememberSearches', 'Remember searches', 'Your recent searches show when you click into the empty search box. Turning this off also forgets them.'),
+      sw('rememberSearches', 'Remember searches', 'Your recent searches appear when you click into the empty search box. When you turn this off, the app also forgets the searches it has kept.'),
       h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, 'Clear search history')),
         h('button', { class: 'btn quiet', onclick: async () => { await api('/searches/clear', {}); toast('Search history cleared'); } }, icon('trash'), 'Clear'))),
-    section('Channel pages', 'The Videos tab is always there, and the Shorts tab follows the Shorts switch under Show or hide.',
-      sw('tabLive', 'Live tab', 'Past and current live streams.'),
-      sw('tabPlaylists', 'Playlists and Podcasts tabs', 'Open a playlist to see it or play all of it; each video plays on to the next.'),
-      sw('tabPosts', 'Posts tab', 'The channel’s posts, read-only.'),
-      sw('tabChannels', 'Channels tab', 'Other channels this channel features.')),
-    section('Show or hide', 'Turn any detail on or off.',
+    section('Channel pages', 'Channel pages always have a Videos tab. The Shorts tab appears when Shorts is on under Show or hide.',
+      sw('tabLive', 'Live tab', 'Shows a channel’s past and current live streams.'),
+      sw('tabPlaylists', 'Playlists and Podcasts tabs', 'Shows a channel’s playlists and podcasts. When you play a playlist, each video leads on to the next.'),
+      sw('tabPosts', 'Posts tab', 'Shows the posts a channel writes. You can read them, but not reply.'),
+      sw('tabChannels', 'Channels tab', 'Shows the other channels that a channel lists on its page.')),
+    section('Show or hide', 'Choose which details the app shows.',
       sw('showViews', 'View counts'),
       sw('showSubscribers', 'Subscriber counts'),
-      sw('showLikes', 'Like counts', 'On the video and on comments.'),
+      sw('showLikes', 'Like counts', 'Shown on videos and on comments.'),
       sw('showShareActions', 'Copy link and YouTube buttons'),
       sw('showDescription', 'Video descriptions'),
       sw('showComments', 'Comments'),
       sw('showUpNext', 'Up Next suggestions'),
-      sw('showLiveChat', 'Live chat', 'Shows YouTube’s chat beside live streams. Some channels turn their chat off.'),
+      sw('showLiveChat', 'Live chat', 'Shows YouTube’s chat beside a live stream. Some channels turn their chat off.'),
       sw('showLive', 'Live streams'),
       sw('showUpcoming', 'Upcoming premieres'),
-      sw('showMembersOnly', 'Members-only videos', 'Videos only a channel’s paying members can play (“Members only” or “Members first”). Channel pages still list them, marked MEMBERS.'),
-      sw('showShorts', 'Shorts', 'In Home, Up Next and search.')),
-    section('Blocked channels', 'Videos from these channels are hidden in Home, Up Next and search. Channels you subscribe to still show in Subscriptions. You can block more from any video’s ⋮ menu.', blockedChips),
-    section('Hide videos whose titles contain', 'Separate several words with commas. This applies everywhere, Subscriptions included.',
+      sw('showMembersOnly', 'Members-only videos', 'Videos that only a channel’s paying members can watch, which YouTube marks “Members only” or “Members first”. Channel pages still list them, with a MEMBERS label.'),
+      sw('showShorts', 'Shorts', 'Shows Shorts in Home, Up Next and search, and the Shorts tab on channel pages.')),
+    section('Blocked channels', 'Videos from these channels are hidden in Home, Up Next and search. A channel you subscribe to still shows in Subscriptions. To block another channel, use the ⋮ menu on any of its videos.', blockedChips),
+    section('Hide videos whose titles contain', 'Videos whose titles contain one of these words are hidden everywhere, Subscriptions included. To add several words at once, separate them with commas.',
       h('form', { class: 'add-row', onsubmit: addWord }, wordInput, h('button', { class: 'btn', type: 'submit' }, 'Add')), wordChips),
-    section('Home', 'Home shows YouTube’s own picks for this app.',
-      h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, 'Start fresh'), h('div', { class: 'd' }, 'This is like clearing youtube.com’s data in your browser.')), h('button', { class: 'btn', onclick: () => freshBox.hidden = false }, icon('sparkle'), 'Start fresh')),
+    section('Home', 'Home shows the videos YouTube picks for this app, based on what you watch here.',
+      h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, 'Start fresh'), h('div', { class: 'd' }, 'Makes YouTube forget what you have watched in this app. It is like clearing youtube.com’s data in your browser.')), h('button', { class: 'btn', onclick: () => freshBox.hidden = false }, icon('sparkle'), 'Start fresh')),
       freshBox, h('div', { style: null })),
     section('Data', null,
-      h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, 'Feed status'), h('div', { class: 'd' }, `${S.subs.length} channels${st.pace ? ` (${st.pace.busy} busy, checked about every ${Math.max(15, Math.round(s().refreshMinutes / 3))} min; ${st.pace.normal} normal; ${st.pace.quiet} quiet, checked about every ${s().refreshMinutes * 6 / 60} h)` : ''}${st.lastUpdated ? `, last checked ${ago(st.lastUpdated)}` : ''}${failing.length ? `. ${failing.length} channel${failing.length > 1 ? 's' : ''} couldn’t be read: ${failing.slice(0, 5).map(f => f.name).join(', ')}${failing.length > 5 ? '…' : ''}` : ''}`))),
+      h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, 'Feed status'), h('div', { class: 'd' }, `You subscribe to ${S.subs.length.toLocaleString('en-US')} channels${st.lastUpdated ? `, and the last check was ${ago(st.lastUpdated)}` : ''}.${st.pace ? ` Channels that post often (${st.pace.busy}) are checked about every 20 minutes, most (${st.pace.normal}) about once an hour, and quiet ones (${st.pace.quiet}) about every 6 hours.` : ''}${failing.length ? ` ${failing.length === 1 ? 'One channel' : `${failing.length} channels`} could not be read: ${failing.slice(0, 5).map(f => f.name).join(', ')}${failing.length > 5 ? ', and more' : ''}.` : ''}`))),
       ...dataRows()),
     S.https.available ? notSecureBox() : null,
     h('p', { class: 'meta' }, `LibreHost YT ${S.version}`)));
@@ -2338,7 +2472,7 @@ async function waitForUpdater(before, onTick) {
 function updatesSection(sw) {
   const u = () => S.updates;
   const wrap = h('section', { class: 'updates' });
-  const SWITCH_TEXT = 'Every night, the app checks GitHub for a newer version. Small updates that fix problems (for example 0.4.1 to 0.4.2) install by themselves, and the app tells you about them afterwards. Bigger updates with new features (for example 0.4 to 0.5) never install by themselves: you choose when to install them, right here. When this is off, the app does not check at all. The check sends nothing about you to GitHub, although GitHub does see this machine’s internet address.';
+  const SWITCH_TEXT = 'Every night, the app checks GitHub for a newer version. Small updates that fix problems (for example, 0.4.1 to 0.4.2) install automatically, and the app tells you about them afterwards. Bigger updates with new features (for example, 0.4 to 0.5) wait until you choose to install them here. When this is off, the app does not check at all. The check sends nothing about you to GitHub, although GitHub does see this machine’s internet address.';
   let busy = '', confirmFor = '';
   const toggle = sw('autoUpdate', 'Install small updates automatically', SWITCH_TEXT);
   toggle.querySelector('.switch').addEventListener('click', () => setTimeout(draw, 0));
@@ -2353,7 +2487,7 @@ function updatesSection(sw) {
       case 'current':
         if (st.failed && st.failed.version === offered(st)?.version) return `The update to ${st.failed.version} did not work ${whenWords(st.failed.at)}, so the app stayed on ${S.version}. It waits for a newer version, and you can try again below.${checked}`;
         return offered(st) ? `A newer version is available (see below).${checked}` : `This is the newest version.${checked}`;
-      case 'off': return 'Automatic updates are off, so the app does not check. Check now still checks once.';
+      case 'off': return 'Automatic updates are off, so the app does not check by itself. Check now checks once.';
       case 'failed': case 'error': return `${st.message}${st.result === 'error' ? '' : checked}`;
       default: return checked.trim();
     }
@@ -2389,7 +2523,7 @@ function updatesSection(sw) {
     // the switch is off).
     const a = offered(st);
     if (a && (!a.small || !s().autoUpdate || st.failed?.version === a.version)) {
-      const kind = a.small ? 'A small update that fixes problems or makes small improvements.' : 'A bigger update with new features. Read what’s new before you install it.';
+      const kind = a.small ? 'This small update fixes problems or makes small improvements.' : 'This bigger update adds new features. Read what’s new before you install it.';
       rows.push(h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, `Version ${a.version} is available`), h('div', { class: 'd' }, kind)),
         h('div', { class: 'btns' },
           a.url ? h('a', { class: 'btn quiet', href: a.url, target: '_blank', rel: 'noopener' }, icon('external'), 'What’s new') : null,

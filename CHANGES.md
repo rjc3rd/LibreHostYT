@@ -8,6 +8,20 @@ How the version numbers work: the last number (0.4.1, 0.4.2) goes up for fixes a
 improvements, which the app installs by itself at night. The middle number (0.5.0) goes up for
 new features, which the app offers and you install when you choose.
 
+## 0.5.0 (November 27, 2026)
+
+- New videos now appear on Subscriptions without reloading the page. A button next to Refresh
+  shows how many are waiting, and when you pause, Refresh counts down from 3 and they slide in at
+  the top. To add them only when you click, turn off Auto-refresh Subscriptions page in Settings.
+- The Subscriptions feed settings are simpler. Each channel is checked about once an hour, busy
+  channels more often and quiet ones less often, and the setting for how often to check is gone.
+- When groups are on, a channel's page shows its group button right after Subscribed, so you can
+  subscribe to a channel and choose its group without leaving the page.
+- The Settings page has clearer wording throughout, and every setting explains in a full sentence
+  what it does.
+- A new install starts with eight channels instead of six: NetworkChuck and Wolfgang's Channel.
+  Existing installs keep their own subscriptions.
+
 ## 0.4.2 (November 27, 2026)
 
 - Channel addresses with a name, such as youtube.com/@name, and the older youtube.com/c/name and
