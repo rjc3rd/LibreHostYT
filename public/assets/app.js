@@ -171,6 +171,21 @@ function richText(runs) {
   return out;
 }
 
+// youtube.com/@name (and the older /c/name and /user/name): look the channel up, then show it
+// at its usual /channel/UC… address. The extension and pasted links send people here.
+async function openChannelByName(view, alive, kind, name) {
+  view.append(h('div', { class: 'empty' }, h('p', {}, `Opening ${kind === '@' ? '@' : kind}${name}…`)));
+  let r;
+  try { r = await api(`/resolve-channel?path=${encodeURIComponent(kind + name)}`); } catch (err) {
+    if (!alive()) return;
+    const yt = `https://www.youtube.com/${kind}${encodeURIComponent(name)}`;
+    view.replaceChildren(h('div', { class: 'empty' }, h('h2', {}, 'This channel could not be opened'), h('p', {}, err.message),
+      h('a', { class: 'btn', href: yt }, icon('external'), 'Open on YouTube')));
+    return;
+  }
+  if (alive()) go(`/channel/${r.id}`, { replace: true });
+}
+
 function internalUrl(u) {
   try {
     const x = new URL(u);
@@ -178,6 +193,8 @@ function internalUrl(u) {
     if (x.hostname === 'youtu.be' && /^\/[\w-]{11}$/.test(x.pathname)) return `/watch?v=${x.pathname.slice(1)}`;
     if (/(^|\.)youtube\.com$/.test(x.hostname) && x.pathname === '/playlist' && /^[\w-]{10,64}$/.test(x.searchParams.get('list') || '')) return `/playlist?list=${x.searchParams.get('list')}`;
     if (/(^|\.)youtube\.com$/.test(x.hostname) && /^\/channel\/UC[\w-]{22}$/.test(x.pathname)) return x.pathname;
+    const named = /^\/(@[^/]+|c\/[^/]+|user\/[^/]+)(?:\/[a-z]+)?\/?$/.exec(x.pathname);
+    if (/(^|\.)youtube\.com$/.test(x.hostname) && named) return `/${named[1]}`;
   } catch { /* not a URL */ }
   return '';
 }
@@ -1130,6 +1147,7 @@ async function route() {
     else if (p === '/watch' && /^[\w-]{11}$/.test(q.get('v') || '')) await viewWatch(view, alive, q.get('v'), parseInt(q.get('t'), 10) || 0, /^[\w-]{10,64}$/.test(q.get('list') || '') ? q.get('list') : '');
     else if (p === '/playlist' && /^[\w-]{10,64}$/.test(q.get('list') || '')) await viewPlaylist(view, alive, q.get('list'));
     else if ((m = /^\/channel\/(UC[\w-]{22})$/.exec(p))) await viewChannel(view, alive, m[1]);
+    else if ((m = /^\/(@|c\/|user\/)([^/]+)(?:\/[a-z]+)?\/?$/.exec(decodeURIComponent(p)))) await openChannelByName(view, alive, m[1], m[2]);
     else if (p === '/channels') viewChannels(view);
     else if (p === '/history') await viewHistory(view, alive);
     else if (p === '/saved') await viewSaved(view, alive);

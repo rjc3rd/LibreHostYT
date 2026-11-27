@@ -153,6 +153,27 @@ function findText(node, re, depth = 0) {
   return '';
 }
 
+// A channel address by name: youtube.com/@name, /c/name or /user/name → its UC… ID, or null
+// when YouTube has no such channel. Names rarely change, so answers are kept (at most 500).
+const channelNames = new Map();
+export async function resolveChannel(kind, name) {
+  const key = `${kind}/${name.toLowerCase()}`;
+  if (channelNames.has(key)) return channelNames.get(key);
+  const url = `https://www.youtube.com/${kind === '@' ? `@${encodeURIComponent(name)}` : `${kind}/${encodeURIComponent(name)}`}`;
+  let id = null;
+  try {
+    const e = await (await yt()).resolveURL(url);
+    const b = e?.payload?.browseId;
+    if (typeof b === 'string' && /^UC[\w-]{22}$/.test(b)) id = b;
+  } catch (err) {
+    // YouTube answers "not found" with an error; anything else (no network) must not be kept.
+    if (!/404|not found|NOT_FOUND/i.test(String(err?.message))) throw err;
+  }
+  if (channelNames.size >= 500) channelNames.delete(channelNames.keys().next().value);
+  channelNames.set(key, id);
+  return id;
+}
+
 export async function channelPage(channelId) {
   const c = await yt();
   return gate(async () => {

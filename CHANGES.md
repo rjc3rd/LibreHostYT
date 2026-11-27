@@ -8,6 +8,13 @@ How the version numbers work: the last number (0.4.1, 0.4.2) goes up for fixes a
 improvements, which the app installs by itself at night. The middle number (0.5.0) goes up for
 new features, which the app offers and you install when you choose.
 
+## 0.4.2 (November 27, 2026)
+
+- Channel addresses with a name, such as youtube.com/@name, and the older youtube.com/c/name and
+  youtube.com/user/name addresses now open the channel in the app. This works for links in video
+  descriptions and comments, for links pasted into the search box, and for links that the
+  LibreHost YT Links browser extension sends to the app.
+
 ## 0.4.1 (November 27, 2026)
 
 - When a newer version is available, the note at the top of the page now has an Install now

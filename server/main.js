@@ -180,6 +180,14 @@ async function api(req, url, body) {
   if (m === 'GET' && p === '/updates') return updates.info();
   if (m === 'POST' && p === '/updates/check') return updates.ask('check');
   if (m === 'POST' && p === '/updates/install') return updates.ask('install', String(body.version || ''));
+  if (m === 'GET' && p === '/resolve-channel') {
+    // "@name", "c/name" or "user/name", as in youtube.com addresses.
+    const r = /^(@|c\/|user\/)([\p{L}\p{N}._\-·]{1,100})$/u.exec(q.get('path') || '');
+    if (!r) throw httpError(400, 'That is not a YouTube channel address.');
+    const id = await youtube.resolveChannel(r[1] === '@' ? '@' : r[1].slice(0, -1), r[2]);
+    if (!id) throw httpError(404, `YouTube has no channel at youtube.com/${r[1]}${r[2]}.`);
+    return { id };
+  }
   if (m === 'GET' && p === '/feed') return { items: feed.build(), status: feed.status() };
   if (m === 'POST' && p === '/feed/refresh') return feed.refreshAll();
   if (m === 'GET' && p === '/feed/status') return feed.status();
@@ -366,7 +374,8 @@ function serveStatic(req, res, url) {
     return true;
   }
   // App routes all load the same page; the browser script draws the view.
-  if (/^\/(|home|explore|watch|playlist|channel\/UC[\w-]{22}|channels|history|saved|search|settings|certificate)$/.test(url.pathname)) {
+  if (/^\/(|home|explore|watch|playlist|channel\/UC[\w-]{22}|channels|history|saved|search|settings|certificate)$/.test(url.pathname)
+    || /^\/(@|%40|c\/|user\/)[^/]{1,300}(\/[a-z]{1,20})?\/?$/.test(url.pathname)) {
     sendFile(res, path.join(PUBLIC, 'index.html'), 'no-cache');
     return true;
   }

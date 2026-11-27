@@ -1,6 +1,6 @@
 {
   "name": "librehost-yt",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": true,
   "license": "MIT",
   "keywords": ["youtube", "youtube-frontend", "freetube", "invidious", "newpipe", "self-hosted", "homelab", "raspberry-pi", "debian", "subscriptions"],

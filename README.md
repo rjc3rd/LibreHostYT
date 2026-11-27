@@ -146,8 +146,8 @@ ssh you@<VM's IP>
 Then download LibreHost YT, unpack it and run the installer, all on the machine:
 
 ```
-wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v0.4.1.tar.gz
-tar -xzf v0.4.1.tar.gz && cd LibreHostYT-0.4.1
+wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v0.4.2.tar.gz
+tar -xzf v0.4.2.tar.gz && cd LibreHostYT-0.4.2
 sudo bash install.sh
 ```
 
