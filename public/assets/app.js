@@ -2426,15 +2426,41 @@ function updatedNote() {
   $('.main').insertBefore(note, $('#view'));
 }
 
-// A bigger version is out: say so once per version; installing is the user's choice.
+// A newer version that the switch won't install (a bigger one, or any one while the switch is
+// off): a bar on every page, once per version, with Install now right in it. Installing is
+// always the user's choice and always asks once more first (owner, Nov 27).
 function offerNote() {
   const a = S.updates?.mode === 'auto' && offered(S.updates.status);
   if (!a || (a.small && S.settings.autoUpdate) || S.settings.updateOfferSeen === a.version) return;
-  const note = h('div', { class: 'https-note', role: 'status' }, icon('sparkle'),
-    h('span', {}, h('strong', {}, `LibreHost YT ${a.version} is available.`), a.small ? ' It is a small update.' : ' It has new features, and you can install it from Settings.'),
-    a.url ? h('a', { class: 'btn quiet', href: a.url, target: '_blank', rel: 'noopener' }, 'What’s new') : null,
-    h('a', { class: 'btn primary', href: '/settings', 'data-link': true, onclick: () => note.remove() }, 'Go to Updates'),
-    h('button', { class: 'btn quiet', 'aria-label': 'Not now', title: 'Not now (shows again when a newer version is out)', onclick: () => { note.remove(); saveSetting({ updateOfferSeen: a.version }).catch(() => {}); } }, icon('x')));
+  const note = h('div', { class: 'https-note', role: 'status' });
+  const close = (remember = true) => h('button', { class: 'btn quiet', 'aria-label': 'Close', title: remember ? 'Not now (shows again when a newer version is out)' : 'Close',
+    onclick: () => { note.remove(); if (remember) saveSetting({ updateOfferSeen: a.version }).catch(() => {}); } }, icon('x'));
+  const whatsNew = () => (a.url ? h('a', { class: 'btn quiet', href: a.url, target: '_blank', rel: 'noopener' }, 'What’s new') : null);
+  const show = (...kids) => note.replaceChildren(...kids);
+  const offer = () => show(icon('sparkle'),
+    h('span', {}, h('strong', {}, `LibreHost YT ${a.version} is available.`), a.small ? ' It is a small update that fixes problems or makes small improvements.' : ' It has new features.'),
+    whatsNew(),
+    h('button', { class: 'btn primary', onclick: confirm }, 'Install now'),
+    close());
+  const confirm = () => show(icon('sparkle'),
+    h('span', {}, `The app downloads version ${a.version} from GitHub and installs it. The app restarts once, which takes about a minute, and your subscriptions, history and settings are kept. If the new version does not start, the app goes back to ${S.version} by itself.`),
+    h('button', { class: 'btn primary', onclick: install }, `Install ${a.version}`),
+    h('button', { class: 'btn quiet', onclick: offer }, 'Cancel'));
+  async function install() {
+    show(icon('refresh'), h('span', {}, h('strong', {}, `Installing ${a.version}.`), ' This takes a minute or two, and the app restarts once. You can keep using it in the meantime.'));
+    const before = S.updates.status?.checkedAt || '';
+    try { S.updates = await api('/updates/install', { version: a.version }); } catch (err) { show(icon('x'), h('span', {}, err.message), close(false)); return; }
+    const done = await waitForUpdater(before, x => { if (x) S.updates = x; });
+    if (!done) { show(icon('clock'), h('span', {}, 'The update has not finished yet. Look in Settings → Updates in a few minutes.'), close(false)); return; }
+    S.updates = done;
+    if (done.status?.installed === a.version) {
+      show(icon('check'), h('span', {}, h('strong', {}, `Version ${a.version} is installed.`), ' Reload the page to use it.'),
+        h('button', { class: 'btn primary', onclick: () => location.reload() }, 'Reload'));
+    } else {
+      show(icon('x'), h('span', {}, done.status?.message || `Version ${a.version} could not be installed. Settings → Updates says more.`), close(false));
+    }
+  }
+  offer();
   $('.main').insertBefore(note, $('#view'));
 }
 

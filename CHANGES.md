@@ -8,6 +8,12 @@ How the version numbers work: the last number (0.4.1, 0.4.2) goes up for fixes a
 improvements, which the app installs by itself at night. The middle number (0.5.0) goes up for
 new features, which the app offers and you install when you choose.
 
+## 0.4.1 (November 27, 2026)
+
+- When a newer version is available, the note at the top of the page now has an Install now
+  button, so you can install it from any page without opening Settings first. It asks once
+  more before it starts.
+
 ## 0.4.0 (November 27, 2026)
 
 - The app can now keep itself up to date. Every night it checks GitHub for a newer version and
