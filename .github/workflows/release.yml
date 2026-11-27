@@ -1,9 +1,13 @@
-# Creates the release page on GitHub when a version tag (v1.2.3) is pushed, so nobody has to
-# paste the notes by hand.
+# Makes the release pages on GitHub, so nobody has to paste the notes by hand.
+#
+# - When a version tag (v1.2.3) is pushed, it creates that version's release page.
+# - When a notes file in .github/release-notes/ (or this file) changes on main, it rewrites the
+#   pages of the versions that already have one, so a correction reaches the page too.
 #
 # The notes come from .github/release-notes/<tag>.md when that file exists (its first line,
 # "# Title", becomes the release title). Otherwise they come from that version's section of
-# CHANGES.md, under the title "LibreHost YT <version>".
+# CHANGES.md, under the title "LibreHost YT <version>". Lines that the files wrap for easy
+# editing are joined back into whole paragraphs, because GitHub shows every line break.
 #
 # It uses only GitHub's own command-line tool, which every GitHub runner has, and the temporary
 # permission GitHub gives this one job. No other actions or add-ons are involved.
@@ -12,6 +16,8 @@ name: Release page
 on:
   push:
     tags: ['v*.*.*']
+    branches: [main]
+    paths: ['.github/release-notes/**', '.github/workflows/release.yml']
 
 permissions:
   contents: write
@@ -20,28 +26,56 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - name: Create the release page
+      - name: Create or update the release page
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="$GITHUB_REF_NAME"
-          VERSION="${TAG#v}"
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "The release page for $TAG already exists, so nothing was changed."
-            exit 0
-          fi
-          raw() { gh api -H 'Accept: application/vnd.github.raw' "repos/$GITHUB_REPOSITORY/contents/$1?ref=$TAG"; }
-          if raw ".github/release-notes/$TAG.md" > notes.md 2>/dev/null && [ -s notes.md ]; then
-            TITLE=$(head -n 1 notes.md | sed 's/^#[[:space:]]*//')
-            tail -n +2 notes.md | sed '/./,$!d' > body.md
+          R="$GITHUB_REPOSITORY"
+          raw() { gh api -H 'Accept: application/vnd.github.raw' "repos/$R/contents/$1?ref=$2"; }
+          # Joins wrapped lines into one line per paragraph or list item. Headings, table rows,
+          # blank lines and code blocks stay as they are.
+          unwrap() {
+            awk '
+              function flush() { if (buf != "") { print buf; buf = "" } }
+              /^```/ { flush(); print; code = !code; next }
+              code { print; next }
+              /^[[:space:]]*$/ { flush(); print; next }
+              /^(#|\|)/ { flush(); print; next }
+              /^([-*]|[0-9]+\.)[[:space:]]/ { flush(); buf = $0; next }
+              { line = $0; sub(/^[[:space:]]+/, "", line); buf = (buf == "") ? line : buf " " line }
+              END { flush() }'
+          }
+          # Writes title.txt and body.md for one tag, reading the files as they are at a commit.
+          notes() {
+            local tag="$1" ref="$2" version="${1#v}"
+            if raw ".github/release-notes/$tag.md" "$ref" > notes.md 2>/dev/null && [ -s notes.md ]; then
+              head -n 1 notes.md | sed 's/^#[[:space:]]*//' > title.txt
+              tail -n +2 notes.md | sed '/./,$!d' | unwrap > body.md
+            else
+              echo "LibreHost YT $version" > title.txt
+              raw CHANGES.md "$ref" | awk -v v="$version" 'index($0, "## " v " ") == 1 { on = 1; next } /^## / { if (on) exit } on' | sed '/./,$!d' | unwrap > body.md
+            fi
+            [ -s body.md ] || { echo "No release notes were found for $tag." >&2; return 1; }
+          }
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            TAG="$GITHUB_REF_NAME"
+            if gh release view "$TAG" --repo "$R" >/dev/null 2>&1; then
+              echo "The release page for $TAG already exists, so nothing was changed."
+              exit 0
+            fi
+            notes "$TAG" "$TAG"
+            gh release create "$TAG" --repo "$R" --verify-tag --title "$(cat title.txt)" --notes-file body.md
+            echo "Created the release page for $TAG: $(cat title.txt)"
           else
-            TITLE="LibreHost YT $VERSION"
-            raw CHANGES.md | awk -v v="$VERSION" 'index($0, "## " v " ") == 1 { on = 1; next } /^## / { if (on) exit } on' | sed '/./,$!d' > body.md
+            for f in $(gh api "repos/$R/contents/.github/release-notes?ref=$GITHUB_SHA" --jq '.[].name' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+\.md$' || true); do
+              TAG="${f%.md}"
+              if ! gh release view "$TAG" --repo "$R" >/dev/null 2>&1; then
+                echo "$TAG has no release page yet; it is made when its tag is pushed."
+                continue
+              fi
+              notes "$TAG" "$GITHUB_SHA"
+              gh release edit "$TAG" --repo "$R" --title "$(cat title.txt)" --notes-file body.md
+              echo "Updated the release page for $TAG: $(cat title.txt)"
+            done
           fi
-          if [ ! -s body.md ]; then
-            echo "No release notes were found for $TAG." >&2
-            exit 1
-          fi
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TITLE" --notes-file body.md
-          echo "Created the release page for $TAG: $TITLE"
