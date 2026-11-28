@@ -76,7 +76,6 @@ function freetubeSettings(rows) {
   flag('showDistractionFreeTitles', 'calmTitles');
   flag('defaultTheatreMode', 'theater');
   flag('rememberHistory', 'rememberHistory');
-  flag('fetchSubscriptionsAutomatically', 'autoRefresh');
   flag('hideLabelsSideBar', 'railLabels', true);
   flag('enableSearchSuggestions', 'searchSuggestions');
   if (rows.baseTheme) patch.theme = rows.baseTheme === 'light' ? 'light' : rows.baseTheme === 'system' ? 'system' : 'dark';

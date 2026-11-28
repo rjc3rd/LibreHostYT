@@ -1168,11 +1168,21 @@ function pageHead(iconName, text, ...right) {
 
 // ---------------- Subscriptions ----------------
 async function viewSubscriptions(view, alive) {
-  const status = h('span', { class: 'meta' });
-  const refreshBtn = h('button', { class: 'btn', onclick: refresh }, icon('refresh'), 'Refresh');
-  // New videos the VM found while this page is open (owner, Nov 27): a count right before
-  // Refresh, shown only when there is something new. Clicking it adds them in place.
-  const newPill = h('button', { class: 'btn newpill', hidden: true, onclick: () => showNew(true) });
+  // The page only shows what the VM already has; it never asks YouTube (owner, Nov 28, 2026).
+  // One button in a fixed spot left of the sort buttons, always the same width (sized for
+  // "99+ videos waiting", text centered; phones drop "waiting"), so nothing ever shifts:
+  // "No videos waiting", "3 videos waiting", ... A click adds what is waiting. With
+  // Auto-refresh on, about 3 minutes after the first new video the button turns red, counts
+  // 3, 2, 1 and adds them by itself (at a calm moment near the top; see tryAuto).
+  const waitLabel = n => [n ? `${n > 99 ? '99+' : n.toLocaleString('en-US')} video${n === 1 ? '' : 's'}` : 'No videos', h('span', { class: 'wb-long' }, ' waiting')];
+  const waitIcon = h('span', { class: 'wb-icon' }, icon('refresh'));
+  const waitText = h('span', { class: 'wb-text' });
+  const waitBtn = h('button', { class: 'btn waitbtn', onclick: () => clickWait() },
+    h('span', { class: 'wb' },
+      h('span', { class: 'wb-size', 'aria-hidden': 'true' }, h('span', { class: 'wb-icon' }, icon('refresh')), ...waitLabel(100)),
+      h('span', { class: 'wb-now' }, waitIcon, waitText)));
+  // Shown only while Settings → "Check all channels now" runs.
+  const status = h('p', { class: 'feed-status', hidden: true });
   // Sorts only the videos already kept (your per-channel and age limits); nothing extra is fetched.
   // Popular uses the view count seen at the channel's last check.
   const sortBar = h('div', { class: 'seg pill', role: 'group', 'aria-label': 'Sort videos' });
@@ -1189,7 +1199,7 @@ async function viewSubscriptions(view, alive) {
     if (k === 'oldest') return [...items].sort((a, b) => (a.published || 0) - (b.published || 0));
     return [...items].sort((a, b) => (b.published || 0) - (a.published || 0));
   };
-  view.append(pageHead('rss', 'Subscriptions', status, sortBar, newPill, refreshBtn));
+  view.append(pageHead('rss', 'Subscriptions', waitBtn, sortBar), status);
   // Groups: the picker row and a quiet line about unassigned channels mixed in.
   const picker = groupsOn() ? groupPicker() : null;
   const mixLine = h('p', { class: 'gmix', hidden: true });
@@ -1214,7 +1224,8 @@ async function viewSubscriptions(view, alive) {
   onLeave(() => { picker?.stop(); document.removeEventListener('groups-list', onList); document.removeEventListener('groups-pick', onPick); document.removeEventListener('groups-changed', onChanged); document.removeEventListener('groups-menu-closed', onClosed); });
 
   let items = [];
-  let pending = null;   // the newer feed, waiting for the pill or for a quiet moment
+  let pending = null;   // the newer feed, waiting for the button or for a quiet moment
+  let pendingSince = 0; // when videos first started waiting (the 3 minutes count from here)
   let seenNewAt = 0;    // the VM's "new video found" time the shown list already covers
   async function draw() {
     const r = await api('/feed');
@@ -1223,7 +1234,7 @@ async function viewSubscriptions(view, alive) {
     showStatus(r.status);
     items = r.items;
     seenNewAt = r.status.newAt || 0;
-    pending = null;
+    pending = null; pendingSince = 0;
     paint();
     drawPill();
   }
@@ -1255,18 +1266,31 @@ async function viewSubscriptions(view, alive) {
   };
   function drawPill() {
     const n = newOnes().length;
-    newPill.hidden = !n;
-    if (n) put(newPill, h('i', { class: 'newdot', 'aria-hidden': 'true' }), `${n.toLocaleString('en-US')} new video${n === 1 ? '' : 's'}`);
-    newPill.title = S.settings.subsAutoRefresh ? 'These are added automatically when the page is still, or right away if you click.' : 'Add them to the top of the list';
+    if (!n) pendingSince = 0;
+    else if (!pendingSince) pendingSince = Date.now();
+    waitBtn.classList.toggle('has-new', n > 0);
+    if (!countdown) put(waitText, ...waitLabel(n));
+    waitBtn.setAttribute('aria-label', n ? `${n} new video${n === 1 ? '' : 's'} waiting. Add them to the top of the list.` : 'No new videos waiting');
+    waitBtn.title = n ? (S.settings.subsAutoRefresh ? 'Click to add them now. Otherwise they are added by themselves in a few minutes.' : 'Click to add them to the top of the list.') : 'Your VM checks your channels in the background, and new videos are counted here.';
   }
   function showNew(clicked) {
     if (!pending || (clicked && countdown?.committed)) return;
     if (clicked) stopCountdown();
     const fresh = new Set(newOnes().map(v => v.id));
-    items = pending; pending = null;
+    items = pending; pending = null; pendingSince = 0;
     closeMenu(); stopPreview();
     paint(fresh); drawPill();
     if (clicked) window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  // A click with nothing waiting asks the VM once more (never YouTube) and adds anything it has;
+  // otherwise nothing happens. Harmless however often it's clicked.
+  async function clickWait() {
+    if (countdown) return;
+    if (newOnes().length) { showNew(true); return; }
+    const st = await api('/feed/status').catch(() => null);
+    if (!st || !alive()) return;
+    S.feed = st; showStatus(st);
+    if ((st.newAt || 0) > seenNewAt) { await fetchNew(); showNew(true); }
   }
 
   // Asks the VM for the newer feed when its "new video found" time moved past ours.
@@ -1287,26 +1311,28 @@ async function viewSubscriptions(view, alive) {
     clearTimeout(watchTimer);
     watchTimer = setTimeout(async () => {
       if (!alive()) return;
-      if (!document.hidden && !S.feed?.running) {
+      if (!document.hidden) {
         const st = await api('/feed/status').catch(() => null);
         if (!alive()) return;
-        if (st && !st.running && (st.newAt || 0) > seenNewAt) await fetchNew();
+        if (st) { S.feed = st; showStatus(st); }
+        if (st && (st.newAt || 0) > seenNewAt) await fetchNew();
       }
       watch();
-    }, 60000);
+    }, S.feed?.running ? 5000 : 60000);
   }
   const onVisible = () => { if (!document.hidden && alive()) { clearTimeout(watchTimer); watchTimer = setTimeout(watch, 1000); } };
   document.addEventListener('visibilitychange', onVisible);
 
-  // Automatic mode adds the videos only at a safe moment, so the grid doesn't move just as
-  // someone clicks (owner, Nov 27): 2 still seconds, then Refresh turns red and counts 3, 2, 1
-  // in place of its icon (and can't be clicked meanwhile). Still means no mouse movement,
+  // Automatic mode first leaves the videos waiting for about 3 minutes, so people can choose the
+  // moment themselves (owner, Nov 28), then adds them only at a safe moment, so the grid doesn't
+  // move just as someone clicks (owner, Nov 27): 2 still seconds, then the button turns red and
+  // counts 3, 2, 1 in place of its icon (and can't be clicked meanwhile). Still means no mouse movement,
   // click, scroll or key press; also the list near the top and sorted by Latest, no menu open,
   // no hover preview playing and no Refresh running. Any of those during the countdown cancels
   // it, except in its last quarter second: then it is committed, and clicks on the videos are
-  // ignored from that moment until a quarter second after they move. Until then the pill shows
+  // ignored from that moment until a quarter second after they move. Until then the button shows
   // the count, and a click on it adds them at once.
-  const STILL_MS = 2000, COUNT_FROM = 3, COMMIT_MS = 250, BLOCK_AFTER_MS = 250;
+  const WAIT_MS = 3 * 60 * 1000, STILL_MS = 2000, COUNT_FROM = 3, COMMIT_MS = 250, BLOCK_AFTER_MS = 250;
   let lastActive = Date.now();
   let countdown = null;   // { timers, committed }
   let blockUntil = 0;     // clicks on the videos are ignored until then
@@ -1320,24 +1346,21 @@ async function viewSubscriptions(view, alive) {
     if (Date.now() < blockUntil && body.contains(e.target)) { e.preventDefault(); e.stopPropagation(); }
   };
   for (const ev of ['click', 'auxclick', 'contextmenu']) window.addEventListener(ev, swallow, true);
-  const refreshFace = [...refreshBtn.childNodes];
   function stopCountdown() {
     if (!countdown) return;
     countdown.timers.forEach(clearTimeout);
     countdown = null;
-    refreshBtn.classList.remove('counting');
-    refreshBtn.removeAttribute('aria-disabled');
-    refreshBtn.style.minWidth = '';
-    refreshBtn.replaceChildren(...refreshFace);
-    showStatus(S.feed || {});
+    waitBtn.classList.remove('counting');
+    waitBtn.removeAttribute('aria-disabled');
+    waitIcon.replaceChildren(icon('refresh'));
+    drawPill();
   }
   function startCountdown() {
     const n = h('span', { class: 'count-n', 'aria-hidden': 'true' });
-    refreshBtn.style.minWidth = `${refreshBtn.offsetWidth}px`;
-    refreshBtn.classList.add('counting');
-    refreshBtn.setAttribute('aria-disabled', 'true');
-    refreshBtn.title = 'New videos are about to be added. Move the mouse to wait.';
-    refreshBtn.replaceChildren(n, 'Refresh');
+    waitBtn.classList.add('counting');
+    waitBtn.setAttribute('aria-disabled', 'true');
+    waitBtn.title = 'New videos are about to be added. Move the mouse to wait.';
+    waitIcon.replaceChildren(n);
     const timers = [];
     countdown = { timers, committed: false };
     for (let i = 0; i < COUNT_FROM; i++) timers.push(setTimeout(() => { n.textContent = String(COUNT_FROM - i); }, i * 1000));
@@ -1355,7 +1378,9 @@ async function viewSubscriptions(view, alive) {
     if (countdown) return;
     if (!alive() || !newOnes().length || !S.settings.subsAutoRefresh) return;
     const stillFor = Date.now() - lastActive;
-    const ready = window.scrollY < 300 && (S.settings.subsSort || 'latest') === 'latest' && !openMenu && !pv.card && !S.feed?.running;
+    const waited = Date.now() - (pendingSince || Date.now());
+    if (waited < WAIT_MS) { autoTimer = setTimeout(tryAuto, WAIT_MS - waited + 50); return; }
+    const ready = window.scrollY < 300 && (S.settings.subsSort || 'latest') === 'latest' && !openMenu && !pv.card;
     if (ready && stillFor >= STILL_MS) startCountdown();
     else autoTimer = setTimeout(tryAuto, ready ? STILL_MS - stillFor + 50 : 1000);
   }
@@ -1366,46 +1391,16 @@ async function viewSubscriptions(view, alive) {
     for (const ev of ['click', 'auxclick', 'contextmenu']) window.removeEventListener(ev, swallow, true);
   });
 
-  // No "Updated … ago" line (owner, Nov 25: clutter; Refresh is there when wanted). Only
-  // the count while channels are being checked.
+  // No "Updated … ago" line (owner, Nov 25: clutter). Only a quiet line while Settings →
+  // "Check all channels now" runs; new videos come in through the button as they are found.
   function showStatus(st) {
-    status.textContent = st.running ? `Checking channels ${st.done}/${st.total}` : '';
-    refreshBtn.disabled = !!st.running;
-    refreshBtn.title = st.running ? 'Checking your channels now' : 'Check every channel now (possible once every 15 minutes)';
+    status.hidden = !st.running;
+    if (st.running) status.textContent = `Your VM is checking all your channels now: ${st.done.toLocaleString('en-US')} of ${st.total.toLocaleString('en-US')} done. New videos are counted on the button as they come in.`;
   }
-
-  // Refresh checks every channel, so it works once every 15 minutes. A click inside that
-  // time says so instead of doing nothing; channels are still checked in the background.
-  async function refresh() {
-    if (countdown) return;   // red and counting down: new videos are about to be added
-    const wait = (S.feed?.nextManualAt || 0) - Date.now();
-    if (wait > 0) { toast(refreshWait(wait)); return; }
-    const st = await api('/feed/refresh', {});
-    if (st.refused) { S.feed = st; toast(refreshWait(st.nextManualAt - Date.now())); return; }
-    S.feed = st; showStatus(st); poll();
-  }
-  const refreshWait = ms => { const m = Math.max(1, Math.ceil(ms / 60000)); return `Your channels were refreshed a moment ago. Refresh can be used again in ${m} minute${m > 1 ? 's' : ''}, and your channels keep being checked in the background until then.`; };
-
-  // While a refresh runs, only the status line updates. Afterwards the new videos go to the
-  // pill (or in by themselves in automatic mode), so the grid never moves under a click.
-  let timer = null;
-  function poll() {
-    clearTimeout(timer);
-    timer = setTimeout(async () => {
-      if (!alive()) return;
-      const st = await api('/feed/status').catch(() => null);
-      if (!st || !alive()) return;
-      S.feed = st;
-      showStatus(st);
-      if (st.running) poll();
-      else await fetchNew();
-    }, 3000);
-  }
-  onLeave(() => clearTimeout(timer));
 
   await draw();
-  if (S.feed.running) poll();
-  watch();
+  if (S.feed.running) { clearTimeout(watchTimer); watchTimer = setTimeout(watch, 0); }
+  else watch();
 }
 
 // ---------------- Home ----------------
@@ -2362,13 +2357,19 @@ function viewSettings(view) {
       extra);
   };
 
-  // Auto-refresh only shows what the VM's checks find, so it is greyed out while they are off.
-  const autoRow = sw('subsAutoRefresh', 'Auto-refresh Subscriptions page', 'New videos appear on the open page after a short countdown on the Refresh button. When this is off, a button next to Refresh shows how many are waiting.');
-  const dimAuto = on => { autoRow.classList.toggle('dim', !on); autoRow.switchEl.disabled = !on; };
-  const checkRow = sw('autoRefresh', 'Check YouTube for new videos', 'Your VM looks at each channel about once an hour, one at a time. When this is off, only the Refresh button checks.', dimAuto);
-  dimAuto(s().autoRefresh);
+  // The VM's background checks always run (owner, Nov 28, 2026: that is how the app works).
+  // Auto-refresh only decides whether the open Subscriptions page adds what they find by itself.
+  const autoRow = sw('subsAutoRefresh', 'Auto-refresh Subscriptions page', 'When new videos arrive, the button next to Latest, Popular and Oldest on the Subscriptions page counts them, and clicking it adds them. With this on, the app waits about 3 minutes for you to do that, then adds them itself after a short countdown. With it off, they wait until you click.');
+  const checkAll = checkAllRow();
   view.append(pageHead('sliders', 'Settings'), h('div', { class: 'settings' },
     updatesBox,
+    section('Subscriptions feed', 'Your VM checks YouTube for new videos by itself, one channel at a time and spread out over the hour, so YouTube sees a light, steady visitor rather than a bot. Channels that post often are checked more often and quiet ones less often, and the more channels you subscribe to, the longer a new video can take to appear. Your browser never contacts YouTube for this: the Subscriptions page only shows what your VM has already found. Opening a channel’s page also checks that channel.',
+      autoRow,
+      range('perChannel', 'Videos per channel', 1, 30, 'How many of each channel’s newest videos Subscriptions shows.'),
+      select('maxAgeDays', 'Only show videos from the last', [[0, 'Any time'], [3, '3 days'], [7, 'week'], [14, '2 weeks'], [30, 'month'], [90, '3 months']], 'Older videos are left out of Subscriptions.'),
+      checkAll),
+    section('Data saver', null,
+      sw('dataSaver', 'Data saver', 'Uses less data, for example on a phone’s mobile connection. Thumbnails are smaller, channel banners are left out, the next video never starts automatically, and the player is smaller, so YouTube usually picks a lower quality. To choose an exact quality, use the gear button in the player. When this is off, theater mode comes back.')),
     section('Appearance', null,
       seg('theme', 'Theme', [['system', 'Match browser'], ['dark', 'Dark'], ['light', 'Light']], 'Match browser follows the dark or light setting of your browser or computer.'),
       palettes(),
@@ -2381,18 +2382,11 @@ function viewSettings(view) {
       sw('showRailAvatars', 'Channel pictures in the side bar', 'Shows the pictures of the channels you subscribe to under the side bar icons, so you can open a channel in one click.'),
       sw('markSubscribed', 'Mark subscribed channels', 'Shows a small icon after the channel name on every video from a channel you subscribe to.'),
       sw('calmTitles', 'Calm titles', 'Shows words written in ALL CAPS with only a capital first letter, and turns !!! or ??? into a single mark.')),
-    section('Subscriptions feed', 'Your VM can keep checking your channels on YouTube in the background, so new videos are ready without pressing Refresh. The Refresh button checks them all right away, but only once every 15 minutes, so YouTube doesn’t mistake your VM for a bot and block it.',
-      checkRow,
-      autoRow,
-      range('perChannel', 'Videos per channel', 1, 30, 'How many of each channel’s newest videos Subscriptions shows.'),
-      select('maxAgeDays', 'Only show videos from the last', [[0, 'Any time'], [3, '3 days'], [7, 'week'], [14, '2 weeks'], [30, 'month'], [90, '3 months']], 'Older videos are left out of Subscriptions.')),
     groupsSection(),
     section('Watched videos', null,
       seg('watched', 'Watched videos in Subscriptions', [['hide', 'Hide'], ['dim', 'Show dimmed']], 'A dimmed video has a thin bar along the bottom of its thumbnail that shows how much of it you have watched.'),
       sw('rememberHistory', 'Remember what I watch', 'Keeps a history of the videos you watch and how far you got. When this is off, new videos are not added to your history.'),
       sw('resume', 'Resume where I stopped', 'A video you have started opens at the point where you stopped watching it.')),
-    section('Data saver', null,
-      sw('dataSaver', 'Data saver', 'Uses less data, for example on a phone’s mobile connection. Thumbnails are smaller, channel banners are left out, the next video never starts automatically, and the player is smaller, so YouTube usually picks a lower quality. To choose an exact quality, use the gear button in the player. When this is off, theater mode comes back.')),
     section('Player', null,
       sw('theater', 'Theater mode', 'Makes the player as wide as the page, with Up Next below it.'),
       sw('autoplay', 'Start playing when a video opens'),
@@ -2432,6 +2426,55 @@ function viewSettings(view) {
       ...dataRows()),
     S.https.available ? notSecureBox() : null,
     h('p', { class: 'meta' }, `LibreHost YT ${S.version}`)));
+}
+
+// Settings → Subscriptions feed → "Check all channels now" (owner, Nov 28, 2026): rare on purpose.
+// Every channel, one at a time, once a day; the page shows how long it takes and when it can be
+// used again. The VM keeps the limit, so a restart or another browser doesn't reset it.
+function checkAllRow() {
+  const desc = h('div', { class: 'd' });
+  const btn = h('button', { class: 'btn quiet', onclick: start }, icon('refresh'), 'Check all channels now');
+  const row = h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, 'Check all channels now'), desc), btn);
+  let timer = null;
+  const later = ms => {
+    const d = new Date(ms);
+    const days = Math.round(dayNumber(d) - dayNumber(new Date()));
+    const at = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short', ...zoneOpt() }).replace(/\bGMT(?=[+−-]|$)/, 'UTC').replace(/UTC-/, 'UTC−');
+    return days <= 0 ? `at ${at}` : days === 1 ? `tomorrow at ${at}` : `on ${fmtDay(d)} at ${at}`;
+  };
+  function draw() {
+    const st = S.feed || {};
+    const n = S.subs.length;
+    const mins = Math.max(1, Math.ceil(n * (st.manualPerChannelMs || 4500) / 60000));
+    const what = `Asks YouTube about all ${n.toLocaleString('en-US')} of your channels now, one at a time, which takes about ${mins} minute${mins === 1 ? '' : 's'}. Many checks in a row are what YouTube watches for, so this can be used once a day. You rarely need it, because your channels are checked in the background anyway.`;
+    if (st.running) {
+      btn.disabled = true;
+      desc.textContent = `Checking all your channels now: ${(st.done || 0).toLocaleString('en-US')} of ${(st.total || n).toLocaleString('en-US')} done. New videos go to Subscriptions as they are found.`;
+    } else if ((st.nextManualAt || 0) > Date.now()) {
+      btn.disabled = true;
+      desc.textContent = `${what} It was last used less than a day ago and can be used again ${later(st.nextManualAt)}.`;
+    } else {
+      btn.disabled = !n;
+      desc.textContent = n ? what : 'Subscribe to a channel first.';
+    }
+  }
+  async function poll() {
+    clearTimeout(timer);
+    const st = await api('/feed/status').catch(() => null);
+    if (!document.body.contains(row)) return;
+    if (st) S.feed = st;
+    draw();
+    if (S.feed?.running) timer = setTimeout(poll, 3000);
+  }
+  async function start() {
+    btn.disabled = true;
+    const st = await api('/feed/refresh', {}).catch(err => { toast(err.message); return null; });
+    if (st) S.feed = st;
+    draw();
+    if (st?.running) timer = setTimeout(poll, 3000);
+  }
+  draw(); poll();
+  return row;
 }
 
 // ---------------- Updates (Settings → Updates, and the notes after an update) ----------------

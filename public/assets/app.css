@@ -239,8 +239,27 @@ button { cursor: pointer; }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn.subscribed { background: var(--surface-3); color: var(--muted); border-color: transparent; }
 /* Subscriptions: the count of new videos before Refresh, and their short fade-in. */
-.btn.newpill { color: var(--text); font-weight: 600; }
-.newdot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
+/* Subscriptions: the waiting-videos button (owner, Nov 28, 2026). Its width never changes: a
+   hidden copy of the longest text ("99+ videos waiting") sits in the same grid cell as the real
+   text, which is centered over it. Phones drop the word "waiting". */
+.btn.waitbtn { justify-content: center; color: var(--muted); }
+.btn.waitbtn.has-new { color: var(--text); font-weight: 650; border-color: var(--accent); }
+.waitbtn .wb { display: grid; }
+.waitbtn .wb > * { grid-area: 1 / 1; justify-self: center; display: inline-flex; align-items: center; gap: 8px; }
+.waitbtn .wb-size { visibility: hidden; font-weight: 650; }   /* the widest look, so bold "has new" text never widens it */
+.waitbtn .wb-icon { display: inline-grid; place-items: center; width: 18px; height: 18px; }
+.waitbtn .wb-icon svg { width: 16px; height: 16px; }
+.waitbtn.has-new .wb-icon { color: var(--accent); }
+.waitbtn.counting .wb-icon { color: inherit; }
+@media (max-width: 600px) {
+  .waitbtn .wb-long { display: none; }
+  /* Phones: the button and Latest, Popular and Oldest fit on one line (owner, Nov 28). */
+  .btn.waitbtn { padding: 0 11px; gap: 6px; }
+  .waitbtn .wb > * { gap: 6px; }
+  .page-head .seg.pill button { padding: 0 10px; }
+  .page-head:has(.waitbtn) .toolbar { flex-wrap: nowrap; }
+}
+.feed-status { color: var(--muted); font-size: 13px; margin: -8px 0 14px; }
 .card.fresh { animation: fresh-in .6s ease-out; }
 .btn.counting, .btn.counting:hover { background: #dc2626; border-color: transparent; color: #fff; cursor: default; }
 .count-n { display: inline-grid; place-items: center; width: 18px; height: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }

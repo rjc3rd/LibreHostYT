@@ -8,6 +8,25 @@ How the version numbers work: the last number (0.4.1, 0.4.2) goes up for fixes a
 improvements, which the app installs by itself at night. The middle number (0.5.0) goes up for
 new features, which the app offers and you install when you choose.
 
+## 0.6.0 (November 28, 2026)
+
+- The Subscriptions page has one button for new videos, to the left of Latest, Popular and
+  Oldest. It counts the new videos your VM has found ("12 videos waiting"), and clicking it adds
+  them at the top. With Auto-refresh Subscriptions page on, the app waits about 3 minutes for
+  you, then adds them itself after a short countdown. The button never changes size, so nothing
+  beside it moves.
+- The page in your browser now only shows what your VM has found and never sends it to YouTube.
+  Your VM always checks your channels in the background, and the switch to turn that off was
+  removed. Settings → Subscriptions feed has Check all channels now instead, which checks every
+  channel one at a time, shows how long that takes, and can be used once a day.
+- Opening a subscribed channel's page now also puts its newest videos into Subscriptions.
+- Refresh on Home and Explore asks YouTube at most once every 5 minutes. A click in between shows
+  what the app already has.
+- Settings starts with Updates, Subscriptions feed and Data saver, followed by the look and feel.
+- The installer now refuses a machine with a desktop or a login screen, because it installs all
+  system updates and restarts the machine at night. LibreHost YT needs a VM or a Raspberry Pi of
+  its own.
+
 ## 0.5.1 (November 28, 2026)
 
 - Times in the app now follow your VM's own clock and show the name of its time zone, for example

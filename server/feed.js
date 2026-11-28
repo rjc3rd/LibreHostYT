@@ -1,12 +1,17 @@
 // Subscriptions feed. Channels are checked one at a time, spread out over
-// the refresh period, so YouTube sees a slow trickle and never a burst.
-// The Refresh button checks every channel sooner, with a cooldown.
+// the refresh period, so YouTube sees a slow trickle and never a burst. This always runs: it is
+// how the app works (owner, Nov 28, 2026: the switch to turn it off was removed in 0.6.0).
+// Settings → "Check all channels now" checks every channel sooner, one at a time, once a day.
+// The browser page never asks YouTube for the feed; it only shows what the VM has.
 import * as store from './store.js';
 import * as youtube from './youtube.js';
 import * as library from './library.js';
 import * as settings from './settings.js';
 
-const MANUAL_COOLDOWN_MS = 15 * 60 * 1000;
+const MANUAL_COOLDOWN_MS = 24 * 60 * 60 * 1000;   // "Check all channels now": once a day
+const MANUAL_PAUSE_MS = 3000;                      // between channels during that full check
+// About how long one channel takes during the full check (fetch + pause), for the estimate.
+export const MANUAL_PER_CHANNEL_MS = 4500;
 // The feed lives in memory and goes to disk at most every 5 minutes (and when the app
 // stops): writing the whole file after every channel check came to ~12 GB a day with 217
 // channels, too much for a Raspberry Pi's SD card (bug hunt, Nov 26). A crash loses at most
@@ -38,10 +43,6 @@ function unitOf(age) {
 }
 
 export async function checkChannel(id) {
-  const data = feedData();
-  const sub = library.subscriptions().find(s => s.id === id);
-  const prev = data.channels[id] || { videos: [] };
-  const old = new Map((prev.videos || []).map(v => [v.id, v]));
   let vids, via = 'page';
   try {
     vids = await youtube.channelVideos(id);
@@ -49,11 +50,31 @@ export async function checkChannel(id) {
   } catch (err) {
     try { vids = await youtube.channelVideosRss(id); via = 'rss'; }
     catch {
+      const data = feedData();
+      const prev = data.channels[id] || { videos: [] };
       data.channels[id] = { ...prev, checkedAt: Date.now(), error: err.message.slice(0, 200), fails: (prev.fails || 0) + 1 };
       store.saveSoon('feed', data, FEED_SAVE_MS);
       return;
     }
   }
+  merge(id, vids, via);
+  await fillPicture(library.subscriptions().find(s => s.id === id));
+}
+
+// Opening a subscribed channel's page fetches the same Videos tab the background check reads, so
+// those videos go into the feed and count as that channel's check (owner, Nov 28, 2026: a new
+// video shows in Subscriptions the moment you look at the channel, with no extra request).
+export function fromChannelPage(id, vids) {
+  if (!vids?.length || !library.subscriptions().some(s => s.id === id)) return false;
+  merge(id, vids, 'page');
+  return true;
+}
+
+function merge(id, vids, via) {
+  const data = feedData();
+  const sub = library.subscriptions().find(s => s.id === id);
+  const prev = data.channels[id] || { videos: [] };
+  const old = new Map((prev.videos || []).map(v => [v.id, v]));
   const now = Date.now();
   const merged = vids.slice(0, KEEP_PER_CHANNEL).map(v => {
     const o = old.get(v.id);
@@ -70,7 +91,6 @@ export async function checkChannel(id) {
   if (merged.some(v => !old.has(v.id))) state.newAt = now;
   data.channels[id] = { checkedAt: now, via, error: '', fails: 0, videos: merged };
   store.saveSoon('feed', data, FEED_SAVE_MS);
-  await fillPicture(sub);
 }
 
 // Channels with no picture (imports from NewPipe, Google Takeout or OPML carry none) get it
@@ -89,7 +109,7 @@ async function fillPicture(sub) {
 
 // How often to check one channel, from how often it uploads:
 //   busy   (posted in the last 2 days, usually more than once a day): period / 3
-//   normal: period (the "check each channel about every" setting)
+//   normal: period (about once an hour)
 //   quiet  (nothing new in 30 days): period x 6
 export function channelPace(ch, periodMs) {
   const times = (ch?.videos || []).filter(v => !v.upcoming && v.published).map(v => v.published).sort((a, b) => b - a).slice(0, 6);
@@ -102,7 +122,7 @@ export function channelPace(ch, periodMs) {
   return { kind: 'normal', every: periodMs };
 }
 
-function due(s) {
+function due() {
   const data = feedData();
   const period = CHECK_PERIOD_MS;
   const now = Date.now();
@@ -122,10 +142,9 @@ function due(s) {
 // YouTube sees a slow steady stream. Idle check every 30 s when nothing is due.
 async function tick() {
   state.timer = null;
-  const s = settings.get();
   let delay = 30000;
-  if (s.autoRefresh && !state.running) {
-    const list = due(s);
+  if (!state.running) {
+    const list = due();
     if (list.length) {
       state.lastCheckAt = Date.now();
       try { await checkChannel(list[0].id); } catch (err) { console.error(`feed: ${list[0].id}: ${err.message}`); }
@@ -157,23 +176,25 @@ function pruneUnsubscribed() {
   store.save('feed', data);
 }
 
-// Refresh button: every channel, 3 at a time; refused during the cooldown.
+// Settings → "Check all channels now": every channel, one at a time with a pause between them,
+// at most once a day (owner, Nov 28, 2026: rare on purpose, so the app never looks like a bot).
+// When it last ran is kept in the feed file, so restarting the app doesn't reset the day.
+function manualAt() { return Math.max(state.manualAt, feedData().manualAt || 0); }
 export function refreshAll() {
   const now = Date.now();
   if (state.running) return status();
-  if (now - state.manualAt < MANUAL_COOLDOWN_MS) return { ...status(), refused: true };
+  if (now - manualAt() < MANUAL_COOLDOWN_MS) return { ...status(), refused: true };
   const ids = library.subscriptions().map(s => s.id);
   state.running = true; state.done = 0; state.total = ids.length; state.manualAt = now;
-  const queue = [...ids];
-  const worker = async () => {
-    while (queue.length) {
-      const id = queue.shift();
+  const data = feedData(); data.manualAt = now; store.saveSoon('feed', data, FEED_SAVE_MS);
+  (async () => {
+    for (const id of ids) {
+      if (!library.subscriptions().some(s => s.id === id)) { state.done++; continue; }
       try { await checkChannel(id); } catch (err) { console.error(`feed: ${id}: ${err.message}`); }
       state.done++;
-      await new Promise(r => setTimeout(r, 600));
+      await new Promise(r => setTimeout(r, MANUAL_PAUSE_MS));
     }
-  };
-  Promise.all([worker(), worker(), worker()]).finally(() => { state.running = false; store.flushAll(); });
+  })().finally(() => { state.running = false; store.flushAll(); });
   return status();
 }
 
@@ -189,7 +210,8 @@ export function status() {
     running: state.running, done: state.done, total: state.total, pace,
     lastUpdated: checked.length ? Math.max(...checked) : 0,
     oldestCheck: checked.length ? Math.min(...checked) : 0,
-    nextManualAt: state.manualAt ? state.manualAt + MANUAL_COOLDOWN_MS : 0,
+    nextManualAt: manualAt() ? manualAt() + MANUAL_COOLDOWN_MS : 0,
+    manualPerChannelMs: MANUAL_PER_CHANNEL_MS,
     newAt: state.newAt,
     failing,
   };

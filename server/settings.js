@@ -18,7 +18,6 @@ export const DEFAULTS = {
   searchSuggestions: true,    // YouTube's suggested searches while typing (asks YouTube from the VM)
   rememberSearches: true,     // recent searches under the empty search box, kept on the VM
   // Subscriptions feed
-  autoRefresh: true,
   perChannel: 5,              // newest videos kept per channel (1-30)
   maxAgeDays: 0,              // 0 = no age limit
   subsSort: 'latest',         // Subscriptions order: 'latest' | 'popular' | 'oldest' (sorts what's already kept)

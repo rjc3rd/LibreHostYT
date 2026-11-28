@@ -14,8 +14,9 @@ project. LibreHost YT is unofficial and not affiliated with YouTube or Google.
 - **Subscriptions that are already up to date when you open them.** While the
   machine runs, the app checks your channels in the background, one at a time
   with a pause in between. Busy channels are checked about every 20 minutes,
-  normal ones hourly, quiet ones every 6 hours. New videos also appear on an open
-  Subscriptions page without reloading it.
+  normal ones hourly, quiet ones every 6 hours. On an open Subscriptions page, a
+  button counts new videos as they arrive and adds them when you click it, or by
+  itself a few minutes later.
 - **No Google account, no sign-in.** Your subscriptions, watch history and
   settings stay on your machine.
 - **Plays through YouTube's official embedded player**, straight from YouTube to
@@ -57,7 +58,9 @@ channels for new videos. Leave the machine running around the clock (a VM on a c
 that stays on, or a Raspberry Pi) and the checking never stops: one channel at a time,
 with a pause in between, busy channels more often than quiet ones. So when you open the
 app in your browser, your Subscriptions page is already up to date; nothing has to be
-fetched while you wait. Home and Explore are lists the app reads from YouTube's pages for
+fetched while you wait. Your browser never asks YouTube for any of this: the page only shows
+what the app has already found. Opening a channel's page also counts as that channel's check,
+so a new video from it shows up in Subscriptions straight away. Home and Explore are lists the app reads from YouTube's pages for
 you: YouTube's own suggestions, and its News, Sports, Live and Music pages.
 
 **Your browser plays the video, straight from YouTube.** When you pick a video, the page
@@ -109,12 +112,15 @@ network** (behind your home router):
 
 - **a VM on your computer**: virt-manager on Linux, UTM on a Mac, VirtualBox on
   Windows, Mac or Linux; or
-- **a Raspberry Pi** (3, 4 or 5, 64-bit) with Raspberry Pi OS or Debian 13. A USB
+- **a Raspberry Pi** (3, 4 or 5, 64-bit) with Raspberry Pi OS Lite or Debian 13. A USB
   SSD is better than the SD card: the app writes to its data folder often.
 
 Give it 1–2 CPUs, 2 GB of memory and 10–20 GB of disk. Give LibreHost YT its own
 machine: the installer takes over the web server (nginx) on it, like Pi-hole does.
-Don't use a machine that already hosts other websites or services.
+Don't use a machine that already hosts other websites or services. The installer refuses a
+machine with a desktop or a login screen, such as your everyday computer, because it
+installs all system updates by itself and restarts the machine at night when an update
+needs it.
 
 ### Setting up Debian (recommended way)
 
@@ -147,8 +153,8 @@ ssh you@<VM's IP>
 Then download LibreHost YT, unpack it and run the installer, all on the machine:
 
 ```
-wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v0.5.1.tar.gz
-tar -xzf v0.5.1.tar.gz && cd LibreHostYT-0.5.1
+wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v0.6.0.tar.gz
+tar -xzf v0.6.0.tar.gz && cd LibreHostYT-0.6.0
 sudo bash install.sh
 ```
 
@@ -430,6 +436,9 @@ Or delete the whole VM.
   [Who can use it](#who-can-use-it)).
 - **Your browser forces HTTPS and shows a security warning?** That is expected (see
   [HTTPS](#https)). Choose Advanced, then continue.
+- **"This machine has a desktop"** (or "a login screen"): the installer only runs on a
+  machine of its own, never on a computer people use every day. Make a VM, or use a
+  Raspberry Pi with Raspberry Pi OS Lite, as described under [Requirements](#requirements).
 - App messages: `journalctl -u librehost-yt -n 50`
 - "LibreHost YT only works inside your own network": you are connecting from an
   address that is not a private home-network one (for example through a port

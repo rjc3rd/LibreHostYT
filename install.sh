@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # LibreHost YT installer, for a fresh Debian 13 (trixie) machine inside your own
-# network: a VM on your computer or a Raspberry Pi. On a first install it asks one question:
-# which time zone the machine's clock should use.
+# network: its own VM or a Raspberry Pi, never a computer with a desktop. On a first install it
+# asks one question: which time zone the machine's clock should use.
 #
 #   sudo bash install.sh                  install, or update (keeps your data)
 #   sudo bash install.sh --allow-lan      let every device on your home network in
@@ -120,6 +120,24 @@ APP_VERSION=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$SRC/package.json" | 
 [[ ${VERSION_CODENAME:-} == trixie && ( ${ID:-} == debian || ${ID:-} == raspbian || ${ID_LIKE:-} == *debian* ) ]] \
   || die "This needs Debian 13 (trixie) or Raspberry Pi OS based on it. This machine runs: ${PRETTY_NAME:-unknown}."
 say "  System: ${PRETTY_NAME:-Debian} on $(dpkg --print-architecture)"
+
+# A dedicated machine only (owner, Nov 28, 2026): the installer takes over the whole machine
+# (web ports, all system updates, a restart at 04:00 when one is needed), which must never
+# happen to a computer someone works on. A login screen or a desktop means it is one. Debian
+# starts "graphical.target" even without a desktop, so that alone proves nothing. No override.
+# Updates by the app itself skip this (the machine passed it when the app was installed).
+if [[ -z $AUTO ]]; then
+  DESKTOP=""
+  [[ -e /etc/systemd/system/display-manager.service ]] && DESKTOP="a login screen ($(basename "$(readlink -f /etc/systemd/system/display-manager.service)" .service))"
+  if [[ -z $DESKTOP ]]; then
+    DESKTOP=$(dpkg-query -W -f='${Package} ${db:Status-Abbrev}\n' task-desktop xserver-xorg-core xwayland gnome-shell plasma-workspace \
+      xfce4-session cinnamon mate-session-manager lxqt-session lxsession wayfire labwc 2>/dev/null | awk '$2 == "ii" {print $1; exit}' || true)
+    # (dpkg-query fails when none of them is installed: the normal case on a server)
+    [[ -n $DESKTOP ]] && DESKTOP="a desktop ($DESKTOP)"
+  fi
+  [[ -z $DESKTOP ]] || die "This machine has $DESKTOP, so it looks like a computer people use every day. LibreHost YT takes over the machine it is installed on: it uses the web ports, installs all system updates automatically, and restarts the machine at night when an update needs it. Install it on its own VM, or on a Raspberry Pi with Raspberry Pi OS Lite, instead (see the install guide)."
+  say "  Dedicated machine: no desktop found"
+fi
 
 free_mb=$(df -Pm / | awk 'NR==2 {print $4}')
 [[ $free_mb -ge 1024 ]] || die "Not enough free disk space: ${free_mb} MB free, about 1 GB needed."

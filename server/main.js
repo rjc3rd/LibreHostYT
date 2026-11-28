@@ -123,12 +123,17 @@ function markWatched(items) {
 // ---- Home: YouTube's own picks, or a mix of Up Next lists as a fallback ----
 let homeCache = { at: 0, items: [], source: '' };
 
+// Home's and Explore's Refresh buttons ask the VM, and the VM asks YouTube at most once every 5
+// minutes; clicks in between quietly get what it already has (owner, Nov 28, 2026: no message,
+// the page reloads the same way either way).
+const FORCE_MIN_MS = 5 * 60 * 1000;
 // Explore pages change slowly; one fetch per topic and region every 15 minutes at most.
 const exploreCache = new Map();
 async function explore(topic, force) {
   const key = `${topic}:${settings.get().region}`;
   const hit = exploreCache.get(key);
-  if (!force && hit && Date.now() - hit.at < 15 * 60 * 1000) return hit;
+  const age = hit ? Date.now() - hit.at : Infinity;
+  if (hit && (age < FORCE_MIN_MS || (!force && age < 15 * 60 * 1000))) return hit;
   const r = { at: Date.now(), sections: await youtube.explore(topic) };
   exploreCache.set(key, r);
   return r;
@@ -156,7 +161,9 @@ function homeFallback() {
 }
 
 async function home(force) {
-  if (!force && Date.now() - homeCache.at < 10 * 60 * 1000 && homeCache.items.length) return homeCache;
+  const age = Date.now() - homeCache.at;
+  if (homeCache.at && age < FORCE_MIN_MS) return homeCache;   // also when Home is empty
+  if (!force && homeCache.items.length && age < 10 * 60 * 1000) return homeCache;
   let items = [], source = 'youtube';
   try { items = await youtube.homeFeed(); } catch (err) { console.error(`home: ${err.message}`); }
   if (!items.length) { items = homeFallback(); source = items.length ? 'mix' : 'empty'; }
@@ -255,6 +262,8 @@ async function api(req, url, body) {
   if (m === 'GET' && (match = /^\/channel\/(UC[\w-]{22})$/.exec(p))) {
     const c = await youtube.channelPage(match[1]);
     library.updateChannelInfo(c.id, { name: c.name, avatar: c.avatar });
+    // A subscribed channel's newest videos go into the feed too (counts as its check).
+    try { feed.fromChannelPage(c.id, c.videos); } catch (err) { console.error(`feed from channel page: ${err.message}`); }
     const hist = library.history();
     return { ...c, videos: c.videos.map(v => ({ ...v, channelId: c.id, channelName: c.name, ...(hist[v.id] ? { watched: true, progress: hist[v.id].progress } : {}) })) };
   }
