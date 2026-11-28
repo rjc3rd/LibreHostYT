@@ -94,7 +94,7 @@ The same page in the light theme:
 
 Your channels, with their groups and checkboxes for sorting several at once:
 
-![The Channels page with group tags under each channel](screenshots/channels.webp)
+![The Channels page: a card for each channel with its group, how busy it is and how often it is checked](screenshots/channels.webp)
 
 Explore: YouTube's News, Sports, Live and Music pages for your region:
 
