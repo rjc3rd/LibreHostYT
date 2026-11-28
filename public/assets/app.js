@@ -27,6 +27,7 @@ const PATHS = {
   home: 'M3.5 10.5 12 4l8.5 6.5V20a1 1 0 0 1-1 1h-5v-6h-5v6h-5a1 1 0 0 1-1-1z',
   users: 'M9.5 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM3 20a6.5 6.5 0 0 1 13 0M15.5 11.5l2 2 4-4.5',
   clock: 'M12 7v5l3 2M3.5 12a8.5 8.5 0 1 0 2.6-6.1M3 4v4h4',
+  pin: 'M9 3.5h6l-1 6 3.5 3.5h-11L10 9.5zM12 13v7.5',
   bookmark: 'M6.5 3.5h11v17L12 16.5l-5.5 4z',
   bookmarkFill: 'M6.5 3.5h11v17L12 16.5l-5.5 4z',
   sliders: 'M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4',
@@ -95,7 +96,35 @@ async function api(path, body) {
   try { data = await r.json(); } catch { /* empty */ }
   // nginx answers an oversized upload itself, without the app's JSON message.
   if (!r.ok) throw new Error(data.error || (r.status === 413 ? 'That is too large for the app.' : `Request failed (${r.status})`));
+  if (body !== undefined) { const what = TAB_NEWS.find(([re]) => re.test(path))?.[1]; if (what) tellTabs(what); }
   return data;
+}
+
+// ---------------- other open tabs (owner, Nov 28, 2026) ----------------
+// A change in one tab shows in every other open tab of the app in this browser, in place, with no
+// reload: subscribe and unsubscribe, groups, levels, blocking, a restore. The tab that made the
+// change sends one short note; each other tab asks the VM for the current lists and updates its
+// Subscribe buttons, subscribed marks, side bar pictures, group tags and the page it shows.
+// Other browsers and devices see the change the next time they open a page.
+const TAB_NEWS = [[/^\/(subscribe|unsubscribe|subscribe-many|unsubscribe-many|subscriptions\/)/, 'subs'],
+  [/^\/groups\//, 'groups'], [/^\/levels\/pin/, 'levels'], [/^\/(block|unblock)$/, 'blocked'], [/^\/restore$/, 'subs']];
+const tabLine = (() => { try { return new BroadcastChannel('librehost-yt'); } catch { return null; } })();
+let tabNews = new Set(), tabTimer = null;
+function tellTabs(what) {
+  if (!tabLine) return;
+  tabNews.add(what);
+  clearTimeout(tabTimer);   // several changes in a row go out as one note
+  tabTimer = setTimeout(() => { try { tabLine.postMessage({ what: [...tabNews] }); } catch { /* closed */ } tabNews = new Set(); }, 150);
+}
+if (tabLine) tabLine.onmessage = e => { if (Array.isArray(e.data?.what)) syncFromVm(e.data.what).catch(() => {}); };
+async function syncFromVm(what) {
+  const before = new Set(S.subs.map(x => x.id));
+  const st = await api('/state');
+  S.subs = st.subscriptions; S.groups = st.groups || []; S.blocked = st.blocked || S.blocked;
+  const after = new Set(S.subs.map(x => x.id));
+  drawRail(); markSubscribed(); refreshTags();
+  for (const id of new Set([...before, ...after])) if (before.has(id) !== after.has(id)) document.dispatchEvent(new CustomEvent('subs-changed', { detail: id }));
+  document.dispatchEvent(new CustomEvent('tabs-synced', { detail: { what } }));
 }
 
 function ago(ts) {
@@ -382,10 +411,31 @@ async function toggleSubscribe(c, btn) {
 
 function setSubBtn(btn, c) {
   const on = subscribed(c.id);
-  btn.className = `btn ${on ? 'subscribed' : 'primary'}`;
+  btn.className = `btn ${on ? 'subscribed' : 'primary'}${btn.dataset.keep ? ` ${btn.dataset.keep}` : ''}`;
   btn.textContent = on ? 'Subscribed' : 'Subscribe';
   if (S.settings.showSubscribers && c.subscribers) btn.append(h('span', { class: 'count', style: null }, ` · ${c.subscribers.replace(/\s*subscribers?/i, '')}`));
 }
+
+// A button whose word changes (Subscribe/Subscribed, Block/Unblock, Save/Saved) keeps the width
+// of its longest wording, so the buttons beside it never move (owner, Nov 28, 2026). Each variant
+// is drawn once, measured, and the button goes back to how it was.
+function lockWidth(btn, variants, tries = 0) {
+  // A short timer, not requestAnimationFrame: browsers pause animation frames in background tabs.
+  setTimeout(() => {
+    // Built before the page is shown: try again on the next frames until it is (about 2 s).
+    if (!btn.isConnected) { if (tries < 120) lockWidth(btn, variants, tries + 1); return; }
+    const cls = btn.className, kids = [...btn.childNodes];
+    let w = 0;
+    for (const draw of variants) { draw(); w = Math.max(w, btn.getBoundingClientRect().width); }
+    btn.className = cls; btn.replaceChildren(...kids);
+    if (w) btn.style.minWidth = `${Math.ceil(w)}px`;
+  }, 16);
+}
+const lockSubWidth = (btn, c) => lockWidth(btn, [true, false].map(on => () => {
+  btn.className = `btn ${on ? 'subscribed' : 'primary'} ${btn.dataset.keep || ''}`;
+  btn.textContent = on ? 'Subscribed' : 'Subscribe';
+  if (S.settings.showSubscribers && c.subscribers) btn.append(h('span', { class: 'count' }, ` · ${c.subscribers.replace(/\s*subscribers?/i, '')}`));
+}));
 
 // ---------------- Groups (owner, Nov 26) ----------------
 // Channels sorted by subject; a channel can be in several groups, or none ("Unassigned",
@@ -1217,6 +1267,18 @@ async function viewSubscriptions(view, alive) {
   // After the group list closes, cards of a channel that no longer belongs here leave.
   const onClosed = e => { const id = e.detail?.channel; if (id && !channelShown(id)) body.querySelectorAll(`.card[data-feed][data-channel="${CSS.escape(id)}"]`).forEach(el => el.remove()); };
   const onList = () => { picker?.redraw(); drawMix(); };
+  // Another tab changed subscriptions or groups: drop videos of channels no longer followed and
+  // redraw the group row; new channels' videos arrive through the waiting button as usual.
+  const onSynced = e => {
+    items = items.filter(v => subscribed(v.channelId));
+    if (pending) pending = pending.filter(v => subscribed(v.channelId));
+    picker?.redraw(); drawMix(); paint(); drawPill();
+    // A channel followed again keeps its videos on the VM (30 days), so nothing counts as newly
+    // found: ask for the current list, and anything not shown yet goes to the waiting button.
+    if (e.detail?.what?.includes('subs')) fetchNew();
+  };
+  document.addEventListener('tabs-synced', onSynced);
+  onLeave(() => document.removeEventListener('tabs-synced', onSynced));
   document.addEventListener('groups-pick', onPick);
   document.addEventListener('groups-list', onList);
   document.addEventListener('groups-changed', onChanged);
@@ -1620,8 +1682,11 @@ async function viewWatch(view, alive, id, startAt, listId = '') {
   // ----- info -----
   const chan = { id: w.channelId, name: w.channelName, avatar: w.avatar, subscribers: w.subscribers };
   const subBtn = h('button', { class: 'btn', onclick: () => toggleSubscribe(chan, subBtn) });
+  subBtn.dataset.keep = 'fixed-w';
   setSubBtn(subBtn, chan);
-  const saveBtn = h('button', { class: 'btn', onclick: () => toggleSave(w) });
+  lockSubWidth(subBtn, chan);
+  const saveBtn = h('button', { class: 'btn fixed-w', onclick: () => toggleSave(w) });
+  lockWidth(saveBtn, [() => saveBtn.replaceChildren(icon('bookmarkFill'), 'Saved'), () => saveBtn.replaceChildren(icon('bookmark'), 'Save')]);
   const drawSave = () => { saveBtn.replaceChildren(icon(S.saved.has(id) ? 'bookmarkFill' : 'bookmark'), S.saved.has(id) ? 'Saved' : 'Save'); };
   drawSave();
   const onSaved = e => { if (e.detail === id) drawSave(); };
@@ -1638,12 +1703,14 @@ async function viewWatch(view, alive, id, startAt, listId = '') {
   // With groups on, the channel's groups right after Subscribed, so it can be sorted while the
   // video plays (owner, Nov 26). Shown whenever groups are on, even if tags on cards are off.
   const tag = groupsOn() ? groupTag(w.channelId, w.channelName) : null;
-  if (tag) { tag.classList.add('big'); tag.hidden = !subscribed(w.channelId); }
+  if (tag) { tag.classList.add('big'); tag.classList.toggle('keep-space', !subscribed(w.channelId)); }   // its place is kept, so nothing moves when it appears
   // Subscribe or Unsubscribe from anywhere (the button, the ⋮ menu) updates both.
-  const onSubs = e => { if (e.detail !== w.channelId) return; setSubBtn(subBtn, chan); if (tag) { tag.hidden = !subscribed(w.channelId); fillTag(tag); if (tag.hidden && openMenu?.btn === tag) closeMenu(); } };
+  const onSubs = e => { if (e.detail !== w.channelId) return; setSubBtn(subBtn, chan); if (tag) { tag.classList.toggle('keep-space', !subscribed(w.channelId)); fillTag(tag); if (!subscribed(w.channelId) && openMenu?.btn === tag) closeMenu(); } };
   document.addEventListener('subs-changed', onSubs);
   onLeave(() => document.removeEventListener('subs-changed', onSubs));
-  const actions = [subBtn, tag, saveBtn].filter(Boolean);
+  // The group button left of Subscribe, the row lined up on the right (owner, Nov 28): it appears
+  // after subscribing without moving anything.
+  const actions = [tag, subBtn, saveBtn].filter(Boolean);
   if (S.settings.showShareActions) actions.push(
     h('button', { class: 'btn', onclick: () => copyLink(id) }, icon('link'), 'Copy link'),
     h('a', { class: 'btn', href: `https://www.youtube.com/watch?v=${id}` }, icon('external'), 'YouTube'));
@@ -1836,8 +1903,11 @@ async function viewChannel(view, alive, id) {
   const isBlocked = S.blocked.some(b => b.id === id);
   const chan = { id: c.id, name: c.name, avatar: c.avatar, subscribers: c.subscribers };
   const subBtn = h('button', { class: 'btn', onclick: () => toggleSubscribe(chan, subBtn) });
+  subBtn.dataset.keep = 'fixed-w';
   setSubBtn(subBtn, chan);
-  const blockBtn = h('button', { class: 'btn quiet' }, icon('block'), isBlocked ? 'Unblock' : 'Block');
+  lockSubWidth(subBtn, chan);
+  const blockBtn = h('button', { class: 'btn quiet fixed-w' }, icon('block'), isBlocked ? 'Unblock' : 'Block');
+  lockWidth(blockBtn, ['Unblock', 'Block'].map(t => () => blockBtn.replaceChildren(icon('block'), t)));
   blockBtn.addEventListener('click', async () => {
     if (S.blocked.some(b => b.id === id)) { S.blocked = (await api('/unblock', { id })).blocked; toast(`${c.name} unblocked`); }
     else await blockChannel(chan);
@@ -1846,8 +1916,8 @@ async function viewChannel(view, alive, id) {
   // With groups on, the channel's groups right after Subscribed, as on the watch page, so a
   // channel can be subscribed and sorted into a group without leaving its page (owner, Nov 27).
   const tag = groupsOn() ? groupTag(c.id, c.name) : null;
-  if (tag) { tag.classList.add('big'); tag.hidden = !subscribed(c.id); }
-  const onSubs = e => { if (e.detail !== c.id) return; setSubBtn(subBtn, chan); if (tag) { tag.hidden = !subscribed(c.id); fillTag(tag); if (tag.hidden && openMenu?.btn === tag) closeMenu(); } };
+  if (tag) { tag.classList.add('big'); tag.classList.toggle('keep-space', !subscribed(c.id)); }   // its place is kept, so nothing moves when it appears
+  const onSubs = e => { if (e.detail !== c.id) return; setSubBtn(subBtn, chan); if (tag) { tag.classList.toggle('keep-space', !subscribed(c.id)); fillTag(tag); if (!subscribed(c.id) && openMenu?.btn === tag) closeMenu(); } };
   document.addEventListener('subs-changed', onSubs);
   onLeave(() => document.removeEventListener('subs-changed', onSubs));
   const meta = [c.handle, S.settings.showSubscribers ? c.subscribers : ''].filter(Boolean).join(' • ');
@@ -1915,7 +1985,7 @@ async function viewChannel(view, alive, id) {
     if (k === current) return;
     if (current === 'videos') videosState = { grid, handle };
     current = k; drawTabs();
-    sortBar.hidden = k !== 'videos';
+    sortBar.classList.toggle('keep-space', k !== 'videos');   // hidden but keeps its place, so nothing shifts
     if (k === 'videos' && videosState) { grid = videosState.grid; handle = videosState.handle; gridSlot.replaceChildren(grid); drawMore(); return; }
     gridSlot.replaceChildren(skeletonGrid(8)); handle = null; drawMore();
     try {
@@ -1946,7 +2016,10 @@ async function viewChannel(view, alive, id) {
   put(view,
     c.banner && !S.settings.dataSaver ? h('div', { class: 'banner' }, img(c.banner)) : null,
     h('div', { class: 'chan-head' }, img(c.avatar), h('div', { class: 't' }, h('h1', {}, c.name), meta ? h('div', { class: 'm' }, meta) : null, c.description ? h('div', { class: 'd' }, c.description) : null),
-      h('div', { class: 'toolbar' }, (c.sorts || []).length > 1 ? sortBar : null, subBtn, tag, blockBtn)),
+      // Right to left (owner, Nov 28): sort, Block, Subscribe, then the group button, which appears
+      // only when subscribed. The row is lined up on the right and Subscribe/Block have fixed
+      // widths, so nothing moves when a button appears or changes its word.
+      h('div', { class: 'toolbar fixed-row' }, tag, subBtn, blockBtn, (c.sorts || []).length > 1 ? sortBar : null)),
     isBlocked ? h('div', { class: 'notice' }, 'You blocked this channel, so its videos are hidden everywhere else.') : null,
     tabs.length > 1 ? tabBar : null,
     gridSlot, moreRow);
@@ -1963,7 +2036,7 @@ function viewChannels(view) {
   const chosen = new Set();
   const groupSel = h('select', { class: 'input', 'aria-label': 'Show channels in' });
   const bulk = h('div', { class: 'gbulk', hidden: true });
-  view.append(pageHead('users', 'Channels', count), h('div', { class: 'chan-tools' }, filter, on ? groupSel : null), on ? bulk : null, grid);
+  view.append(pageHead('users', 'Channels', count), h('div', { class: 'chan-tools' }, filter, on ? groupSel : null), bulk, grid);
   const visible = () => {
     const q = filter.value.trim().toLowerCase();
     return S.subs.filter(s => (!q || s.name.toLowerCase().includes(q))
@@ -1977,44 +2050,108 @@ function viewChannels(view) {
       h('option', { value: 'unassigned' }, `Unassigned (${unassignedCount()})`));
     groupSel.value = which;
   };
-  const bulkMenu = (mode, btn) => {
-    const r = btn.getBoundingClientRect();
+  // The selection row (owner, Nov 28): Select all / Clear selection, then one action per thing a
+  // card has: Group (puts the ticked channels in exactly that group, or none), Level, Unsubscribe.
+  const placeAt = btn => { const r = btn.getBoundingClientRect(); return { x: r.left, y: r.bottom + 4, top: r.top }; };
+  const groupMenu = btn => {
     const ids = [...chosen];
-    const apply = async gid => {
+    const apply = async (gid, name) => {
       const before = new Map(ids.map(id => [id, groupsOf(id)]));
-      S.subs = (await api('/groups/assign', { channels: ids, mode, groups: [gid] })).subscriptions;
-      const n = ids.length, name = groupName(gid);
-      toast(`${n} channel${n === 1 ? '' : 's'} ${mode === 'add' ? 'added to' : 'removed from'} ${name}`, { label: 'Undo', run: async () => {
+      S.subs = (await api('/groups/assign', { channels: ids, mode: 'set', groups: gid ? [gid] : [] })).subscriptions;
+      const n = ids.length;
+      toast(gid ? `${n} channel${n === 1 ? '' : 's'} put in ${name}` : `${n} channel${n === 1 ? '' : 's'} taken out of their groups`, { label: 'Undo', run: async () => {
         for (const [id, g] of before) S.subs = (await api('/groups/assign', { channels: [id], mode: 'set', groups: g })).subscriptions;
         draw();
       } });
       chosen.clear(); draw();
     };
-    const items = S.groups.map(g => ({ icon: 'tag', label: g.name, oneLine: true, run: () => apply(g.id).catch(err => toast(err.message)) }));
-    if (mode === 'add') items.push('-', { icon: 'plus', label: 'New group…', run: () => {
+    const items = S.groups.map(g => ({ icon: 'tag', label: g.name, oneLine: true, run: () => apply(g.id, g.name).catch(err => toast(err.message)) }));
+    items.push('-', { icon: 'x', label: 'No group', run: () => apply('', '').catch(err => toast(err.message)) });
+    items.push({ icon: 'plus', label: 'New group…', run: () => {
       const inp = h('input', { class: 'input', maxlength: 50, placeholder: 'New group name', 'aria-label': 'New group name' });
       const box = h('div', { class: 'menu gmenu' }, h('form', { class: 'gm-new', onsubmit: async e => {
         e.preventDefault(); const name = inp.value.trim(); if (!name) return;
-        try { const res = await api('/groups/add', { name }); S.groups = res.groups; groupsListChanged(); closeMenu(); await apply(res.group.id); } catch (err) { toast(err.message); }
+        try { const res = await api('/groups/add', { name }); S.groups = res.groups; groupsListChanged(); closeMenu(); await apply(res.group.id, res.group.name); } catch (err) { toast(err.message); }
       } }, inp, h('button', { class: 'btn', type: 'submit' }, 'Add')));
-      placeMenu(box, { x: r.left, y: r.bottom + 4, top: r.top });
+      placeMenu(box, placeAt(btn));
       openMenu = { el: box, btn };
       inp.focus();
     } });
-    if (!items.length) { toast('Make a group first, either with Add group on the Subscriptions page or in Settings → Groups.'); return; }
-    showMenu(items, { x: r.left, y: r.bottom + 4, top: r.top }, btn);
+    showMenu(items, placeAt(btn), btn);
+  };
+  const levelMenu = btn => {
+    if (!LV) return;
+    const ids = [...chosen];
+    const set = async key => {
+      try {
+        const r = await api('/levels/pin', { ids, level: key });
+        Object.assign(LV.items, r.items);
+        const n = ids.length;
+        toast(key ? `${n} channel${n === 1 ? '' : 's'} pinned to ${levelName(key)}` : `${n} channel${n === 1 ? '' : 's'} set back to Automatic`);
+        chosen.clear(); draw();
+      } catch (err) { toast(err.message); }
+    };
+    showMenu([{ icon: 'refresh', label: 'Automatic', run: () => set('') }, '-',
+      ...LV.levels.map(l => ({ icon: null, label: `${l.name} · ${EVERY[l.key]}`, run: () => set(l.key) }))], placeAt(btn), btn);
+  };
+  let confirmUnsub = false;
+  const unsubscribeChosen = async () => {
+    const chans = S.subs.filter(x => chosen.has(x.id));
+    try {
+      S.subs = (await api('/unsubscribe-many', { ids: chans.map(x => x.id) })).subscriptions;
+      const n = chans.length;
+      confirmUnsub = false; chosen.clear(); drawRail(); markSubscribed(); draw();
+      toast(`Unsubscribed from ${n} channel${n === 1 ? '' : 's'}`, { label: 'Undo', run: async () => {
+        S.subs = (await api('/subscribe-many', { channels: chans })).subscriptions;
+        drawRail(); markSubscribed(); draw();
+      } });
+    } catch (err) { toast(err.message); }
   };
   function drawBulk(list) {
-    if (!on) return;
     bulk.hidden = false;
-    const addBtn = h('button', { class: 'btn', disabled: !chosen.size, onclick: e => { e.stopPropagation(); bulkMenu('add', addBtn); } }, icon('plus'), 'Add to group', icon('chevronDown'));
-    const remBtn = h('button', { class: 'btn', disabled: !chosen.size, onclick: e => { e.stopPropagation(); bulkMenu('remove', remBtn); } }, 'Remove from group', icon('chevronDown'));
-    const allOn = list.length > 0 && list.every(s => chosen.has(s.id));
+    const none = !chosen.size;
+    const allOn = list.length > 0 && list.every(x => chosen.has(x.id));
+    const groupBtn = on ? h('button', { class: 'btn', disabled: none, onclick: e => { e.stopPropagation(); groupMenu(groupBtn); } }, icon('tag'), 'Group', icon('chevronDown')) : null;
+    const levelBtn = h('button', { class: 'btn', disabled: none || !LV, onclick: e => { e.stopPropagation(); levelMenu(levelBtn); } }, icon('clock'), 'Level', icon('chevronDown'));
+    const unsubBtn = h('button', { class: 'btn', disabled: none, onclick: () => { confirmUnsub = true; drawBulk(list); } }, 'Unsubscribe');
     put(bulk,
-      h('button', { class: 'btn quiet', onclick: () => { if (allOn) list.forEach(s => chosen.delete(s.id)); else list.forEach(s => chosen.add(s.id)); draw(); } }, allOn ? 'Clear selection' : `Select all ${list.length} shown`),
-      h('span', { class: 'meta' }, chosen.size ? `${chosen.size} selected` : 'Tick channels to sort several at once'),
-      addBtn, remBtn);
+      h('span', { class: 'meta' }, none ? 'Tick channels to change several at once' : `${chosen.size} selected`),
+      h('button', { class: 'btn quiet', onclick: () => { if (allOn) list.forEach(x => chosen.delete(x.id)); else list.forEach(x => chosen.add(x.id)); confirmUnsub = false; draw(); } }, allOn ? 'Clear selection' : 'Select all'),
+      groupBtn, levelBtn, unsubBtn,
+      confirmUnsub && !none ? h('div', { class: 'confirm' },
+        h('span', {}, `Unsubscribe from ${chosen.size} channel${chosen.size === 1 ? '' : 's'}? Their videos are kept for 30 days, so subscribing again brings them back.`),
+        h('button', { class: 'btn danger', onclick: unsubscribeChosen }, 'Unsubscribe'),
+        h('button', { class: 'btn quiet', onclick: () => { confirmUnsub = false; drawBulk(list); } }, 'Cancel')) : null);
   }
+
+  // How busy each channel is, which decides how often the VM checks it (0.7.0, owner Nov 28).
+  // Always shows the real level; "Automatic" (the app's choice, which follows the channel) or
+  // "Pinned" (chosen here, stays). The menu changes it.
+  let LV = null;
+  api('/levels').then(r => { LV = r; draw(); }).catch(() => {});
+  const EVERY = { verybusy: 'every 20 minutes', busy: 'every hour', regular: 'every 3 hours', slow: 'every 12 hours', quiet: 'once a day' };
+  const levelName = k => LV?.levels.find(l => l.key === k)?.name || k;
+  const levelLine = s => {
+    const lv = LV?.items[s.id];
+    if (!lv) return LV ? h('div', { class: 'lvl' }, h('span', { class: 'lvl-txt' }, 'Checking…')) : null;
+    const btn = h('button', { class: `lvl${lv.pinned ? ' pinned' : ''}`, 'aria-haspopup': 'menu',
+      title: 'How often your VM checks this channel. Click to change it.',
+      'aria-label': `${lv.name}, checked ${EVERY[lv.key]}, ${lv.pinned ? 'pinned' : 'automatic'}. Change how often it is checked.` },
+      h('span', { class: 'lvl-txt' }, `${lv.name} · ${EVERY[lv.key]}`),
+      h('span', { class: 'lvl-how' }, lv.pinned ? [icon('pin'), 'Pinned'] : 'Automatic'));
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const r = btn.getBoundingClientRect();
+      const set = async key => {
+        try { LV.items[s.id] = await api('/levels/pin', { id: s.id, level: key }); draw(); }
+        catch (err) { toast(err.message); }
+      };
+      const items = [{ icon: lv.pinned ? null : 'check', label: `Automatic (now ${levelName(lv.auto || lv.key)})`, run: () => set('') }, '-',
+        ...LV.levels.map(l => ({ icon: lv.pinned && lv.key === l.key ? 'check' : null, label: `${l.name} · ${EVERY[l.key]}`, run: () => set(l.key) }))];
+      showMenu(items, { x: r.left, y: r.bottom + 4, top: r.top }, btn);
+    });
+    return btn;
+  };
   function draw() {
     drawSel();
     const list = visible();
@@ -2024,16 +2161,24 @@ function viewChannels(view) {
     grid.replaceChildren(...list.map(s => {
       const btn = h('button', { class: 'btn subscribed' }, 'Unsubscribe');
       btn.addEventListener('click', async () => { await toggleSubscribe({ id: s.id, name: s.name, avatar: s.avatar }); draw(); });
-      const tick = on ? h('button', { class: 'tick', role: 'checkbox', 'aria-checked': String(chosen.has(s.id)), 'aria-label': `Select ${s.name}`,
-        onclick: () => { if (chosen.has(s.id)) chosen.delete(s.id); else chosen.add(s.id); draw(); } }, chosen.has(s.id) ? icon('check') : null) : null;
+      const tick = h('button', { class: 'tick', role: 'checkbox', 'aria-checked': String(chosen.has(s.id)), 'aria-label': `Select ${s.name}`,
+        onclick: () => { if (chosen.has(s.id)) chosen.delete(s.id); else chosen.add(s.id); draw(); } }, chosen.has(s.id) ? icon('check') : null);
       return h('div', { class: `chan-tile${chosen.has(s.id) ? ' chosen' : ''}` }, tick,
         h('a', { class: 'pic', href: `/channel/${s.id}`, 'data-link': true, 'aria-label': s.name }, img(s.avatar)),
         h('a', { class: 'n', href: `/channel/${s.id}`, 'data-link': true }, s.name),
-        on ? groupTag(s.id, s.name) : null, btn);
+        on ? groupTag(s.id, s.name) : null, levelLine(s), btn);
     }));
   }
   filter.addEventListener('input', draw);
   groupSel.addEventListener('change', () => { which = groupSel.value; draw(); });
+  // Another tab changed subscriptions, groups or levels: redraw the cards (and reload the levels).
+  const onSynced = e => {
+    for (const id of [...chosen]) if (!S.subs.some(x => x.id === id)) chosen.delete(id);
+    if (e.detail?.what?.some(w => w === 'levels' || w === 'subs')) api('/levels').then(r => { LV = r; draw(); }).catch(() => {});
+    draw();
+  };
+  document.addEventListener('tabs-synced', onSynced);
+  onLeave(() => document.removeEventListener('tabs-synced', onSynced));
   // A tag's list changes one channel; redraw when it closes, so filters and counts follow.
   const onClosed = () => draw();
   const onChanged = e => { if (e.detail?.undo) draw(); };
@@ -2055,7 +2200,8 @@ async function viewHistory(view, alive) {
   const clearBox = h('div', { class: 'confirm', hidden: true }, h('span', {}, 'Remove every video from your history? Watched videos will show in Subscriptions again.'),
     h('button', { class: 'btn danger', onclick: async () => { await api('/history/clear', {}); toast('History cleared'); route(); } }, 'Clear history'),
     h('button', { class: 'btn quiet', onclick: () => clearBox.hidden = true }, 'Cancel'));
-  view.append(pageHead('clock', 'History', sort, h('button', { class: 'btn quiet', onclick: () => clearBox.hidden = false }, icon('trash'), 'Clear')), clearBox, filter);
+  // Sort buttons always at the far right (owner, Nov 28).
+  view.append(pageHead('clock', 'History', h('button', { class: 'btn quiet', onclick: () => clearBox.hidden = false }, icon('trash'), 'Clear'), sort), clearBox, filter);
   const body = h('div', {}, skeletonGrid());
   view.append(body);
   const r = await api('/history');
@@ -2125,12 +2271,25 @@ function viewSettings(view) {
     draw();
     return h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, label), desc ? h('div', { class: 'd' }, desc) : null), wrap);
   };
+  // A slider whose track fills in the accent color up to the handle, with the number floating
+  // above the handle while it is dragged, so you can see where it will stop (owner, Nov 28).
   const range = (key, label, min, max, desc) => {
     const out = h('output', {}, String(s()[key]));
     const inp = h('input', { type: 'range', min, max, value: s()[key], 'aria-label': label });
-    inp.addEventListener('input', () => { out.textContent = inp.value; });
-    inp.addEventListener('change', () => saveSetting({ [key]: Number(inp.value) }));
-    return h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, label), desc ? h('div', { class: 'd' }, desc) : null), h('div', { class: 'range' }, inp, out));
+    const bubble = h('span', { class: 'bubble', 'aria-hidden': 'true' });
+    const fill = () => {
+      const f = (Number(inp.value) - min) / (max - min);
+      inp.style.setProperty('--fill', `${f * 100}%`);
+      bubble.style.setProperty('--at', String(f));
+      bubble.textContent = inp.value; out.textContent = inp.value;
+    };
+    fill();
+    inp.addEventListener('input', fill);
+    const drag = on => () => bubble.classList.toggle('on', on);
+    inp.addEventListener('pointerdown', drag(true));
+    for (const ev of ['pointerup', 'pointercancel', 'blur']) inp.addEventListener(ev, drag(false));
+    inp.addEventListener('change', () => { drag(false)(); saveSetting({ [key]: Number(inp.value) }); });
+    return h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, label), desc ? h('div', { class: 'd' }, desc) : null), h('div', { class: 'range' }, h('span', { class: 'track' }, inp, bubble), out));
   };
   const select = (key, label, options, desc) => {
     const sel = h('select', { class: 'input', 'aria-label': label }, options.map(([v, t]) => h('option', { value: v }, t)));
@@ -2359,13 +2518,14 @@ function viewSettings(view) {
 
   // The VM's background checks always run (owner, Nov 28, 2026: that is how the app works).
   // Auto-refresh only decides whether the open Subscriptions page adds what they find by itself.
-  const autoRow = sw('subsAutoRefresh', 'Auto-refresh Subscriptions page', 'When new videos arrive, the button next to Latest, Popular and Oldest on the Subscriptions page counts them, and clicking it adds them. With this on, the app waits about 3 minutes for you to do that, then adds them itself after a short countdown. With it off, they wait until you click.');
+  // Kept short on purpose (owner, Nov 28): the 3-minute wait and the countdown explain themselves.
+  const autoRow = sw('subsAutoRefresh', 'Auto-refresh Subscriptions page', 'When new videos arrive, the button on the Subscriptions page tells you they are waiting, and clicking it adds them. With Auto-refresh on, the Subscriptions page also updates itself.');
   const checkAll = checkAllRow();
   view.append(pageHead('sliders', 'Settings'), h('div', { class: 'settings' },
     updatesBox,
-    section('Subscriptions feed', 'Your VM checks YouTube for new videos by itself, one channel at a time and spread out over the hour, so YouTube sees a light, steady visitor rather than a bot. Channels that post often are checked more often and quiet ones less often, and the more channels you subscribe to, the longer a new video can take to appear. Your browser never contacts YouTube for this: the Subscriptions page only shows what your VM has already found. Opening a channel’s page also checks that channel.',
+    section('Subscriptions feed', 'Your VM checks YouTube for new videos by itself, one channel at a time and spread out over the hour, so YouTube sees a light, steady visitor rather than a bot. Channels that post often are checked more often and quiet ones less often, and the more channels you subscribe to, the longer a new video can take to appear. Your browser never contacts YouTube for this: the Subscriptions page only shows what your VM has already found. The Channels page shows how busy each channel is and how often it is checked, and you can pin a different level there.',
       autoRow,
-      range('perChannel', 'Videos per channel', 1, 30, 'How many of each channel’s newest videos Subscriptions shows.'),
+      range('perChannel', 'Videos per channel', 1, 25, 'Subscriptions shows up to this many of each channel’s newest videos.'),
       select('maxAgeDays', 'Only show videos from the last', [[0, 'Any time'], [3, '3 days'], [7, 'week'], [14, '2 weeks'], [30, 'month'], [90, '3 months']], 'Older videos are left out of Subscriptions.'),
       checkAll),
     section('Data saver', null,
@@ -2422,7 +2582,7 @@ function viewSettings(view) {
       h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, 'Start fresh'), h('div', { class: 'd' }, 'Makes YouTube forget what you have watched in this app. It is like clearing youtube.com’s data in your browser.')), h('button', { class: 'btn', onclick: () => freshBox.hidden = false }, icon('sparkle'), 'Start fresh')),
       freshBox, h('div', { style: null })),
     section('Data', null,
-      h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, 'Feed status'), h('div', { class: 'd' }, `You subscribe to ${S.subs.length.toLocaleString('en-US')} channels${st.lastUpdated ? `, and the last check was ${ago(st.lastUpdated)}` : ''}.${st.pace ? ` Channels that post often (${st.pace.busy}) are checked about every 20 minutes, most (${st.pace.normal}) about once an hour, and quiet ones (${st.pace.quiet}) about every 6 hours.` : ''}${failing.length ? ` ${failing.length === 1 ? 'One channel' : `${failing.length} channels`} could not be read: ${failing.slice(0, 5).map(f => f.name).join(', ')}${failing.length > 5 ? ', and more' : ''}.` : ''}`))),
+      h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, 'Feed status'), h('div', { class: 'd' }, `You subscribe to ${S.subs.length.toLocaleString('en-US')} channels${st.lastUpdated ? `, and the last check was ${ago(st.lastUpdated)}` : ''}.${st.pace ? ` By how busy they are: ${paceWords(st.pace)}.` : ''}${failing.length ? ` ${failing.length === 1 ? 'One channel' : `${failing.length} channels`} could not be read: ${failing.slice(0, 5).map(f => f.name).join(', ')}${failing.length > 5 ? ', and more' : ''}.` : ''}`))),
       ...dataRows()),
     S.https.available ? notSecureBox() : null,
     h('p', { class: 'meta' }, `LibreHost YT ${S.version}`)));
@@ -2475,6 +2635,13 @@ function checkAllRow() {
   }
   draw(); poll();
   return row;
+}
+
+// "3 very busy (every 20 minutes), 36 busy (every hour), …" for Settings → Data (0.7.0 levels).
+function paceWords(p) {
+  const parts = [['verybusy', 'very busy', 'every 20 minutes'], ['busy', 'busy', 'every hour'], ['regular', 'regular', 'every 3 hours'], ['slow', 'slow', 'every 12 hours'], ['quiet', 'quiet', 'once a day']]
+    .filter(([k]) => p[k]).map(([k, n, e]) => `${p[k].toLocaleString('en-US')} ${n} (checked ${e})`);
+  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0] || 'none yet';
 }
 
 // ---------------- Updates (Settings → Updates, and the notes after an update) ----------------

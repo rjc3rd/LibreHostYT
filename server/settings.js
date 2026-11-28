@@ -18,7 +18,7 @@ export const DEFAULTS = {
   searchSuggestions: true,    // YouTube's suggested searches while typing (asks YouTube from the VM)
   rememberSearches: true,     // recent searches under the empty search box, kept on the VM
   // Subscriptions feed
-  perChannel: 5,              // newest videos kept per channel (1-30)
+  perChannel: 5,              // Subscriptions shows up to this many of each channel's newest videos (1-25; owner, Nov 28)
   maxAgeDays: 0,              // 0 = no age limit
   subsSort: 'latest',         // Subscriptions order: 'latest' | 'popular' | 'oldest' (sorts what's already kept)
   subsAutoRefresh: true,      // new videos go into an open Subscriptions page after a countdown; off: a count by Refresh
@@ -67,7 +67,7 @@ export const DEFAULTS = {
 };
 
 const LIMITS = {
-  perChannel: [1, 30], maxAgeDays: [0, 365], groupsUnassignedAt: [-1, 100],
+  perChannel: [1, 25], maxAgeDays: [0, 365], groupsUnassignedAt: [-1, 100],
 };
 const CHOICES = {
   theme: ['system', 'dark', 'light'], palette: ['libre', 'violet', 'ocean', 'forest', 'ember'], landing: ['subscriptions', 'home'], viewType: ['grid', 'list'], cardSize: ['smaller', 'default', 'bigger', 'biggest'],
@@ -81,7 +81,12 @@ export function isFresh() { return !('region' in store.load('settings', {})); }
 export function get() {
   const saved = store.load('settings', {});
   // A saved choice that no longer exists (e.g. the removed 'original' colors) falls back to the default.
-  return Object.fromEntries(Object.keys(DEFAULTS).map(k => [k, k in saved && (!CHOICES[k] || CHOICES[k].includes(saved[k])) ? saved[k] : DEFAULTS[k]]));
+  return Object.fromEntries(Object.keys(DEFAULTS).map(k => {
+    let v = k in saved && (!CHOICES[k] || CHOICES[k].includes(saved[k])) ? saved[k] : DEFAULTS[k];
+    // A saved number outside today's range (perChannel went from 1-30 to 1-25 in 0.7.0) is brought inside it.
+    if (LIMITS[k] && typeof v === 'number') v = Math.min(LIMITS[k][1], Math.max(LIMITS[k][0], v));
+    return [k, v];
+  }));
 }
 
 // Only known keys, right types, sane ranges.

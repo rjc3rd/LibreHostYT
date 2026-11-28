@@ -30,6 +30,28 @@ export function unsubscribe(id) {
   return list;
 }
 
+// Several at once (Channels page, 0.7.0): one save for the whole batch.
+export function unsubscribeMany(ids) {
+  const drop = new Set(ids);
+  const list = subscriptions().filter(s => !drop.has(s.id));
+  store.save('subscriptions', list);
+  return list;
+}
+// Undo of the above: the same channels back, with their groups, in one save.
+export function subscribeMany(chans) {
+  const have = new Set(subscriptions().map(s => s.id));
+  const list = [...subscriptions()];
+  for (const c of chans) {
+    if (!ID.test(c?.id || '') || have.has(c.id)) continue;
+    const g = validGroups(c.groups);
+    list.push({ id: c.id, name: clean(c.name, 120) || c.id, avatar: cleanUrl(c.avatar), addedAt: c.addedAt || Date.now(), ...(g.length ? { groups: g } : {}) });
+    have.add(c.id);
+  }
+  list.sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
+  store.save('subscriptions', list);
+  return list;
+}
+
 export function updateChannelInfo(id, { name, avatar }) {
   const list = subscriptions();
   const s = list.find(x => x.id === id);

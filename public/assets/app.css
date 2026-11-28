@@ -239,6 +239,12 @@ button { cursor: pointer; }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn.subscribed { background: var(--surface-3); color: var(--muted); border-color: transparent; }
 /* Subscriptions: the count of new videos before Refresh, and their short fade-in. */
+/* Rows that never shift (owner, Nov 28, 2026): lined up on the right, buttons whose word changes
+   keep their longest width (lockWidth), and a hidden sort keeps its place. */
+.toolbar.fixed-row { justify-content: flex-end; margin-left: auto; }
+.btn.fixed-w { justify-content: center; }
+.keep-space { visibility: hidden; }
+.owner-row .actions { justify-content: flex-end; margin-left: auto; }   /* stays on the right even on its own line */
 /* Subscriptions: the waiting-videos button (owner, Nov 28, 2026). Its width never changes: a
    hidden copy of the longest text ("99+ videos waiting") sits in the same grid cell as the real
    text, which is centered over it. Phones drop the word "waiting". */
@@ -402,8 +408,18 @@ input.input:focus, select.input:focus { border-color: var(--accent); outline: no
 .chan-head .d { color: var(--muted); margin-top: 6px; max-width: 760px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
 /* ---------- channels list ---------- */
-.chan-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--chan-min), 1fr)); gap: 26px 14px; }
+.chan-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--chan-min), 1fr)); gap: 14px; }
 .chan-tile { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }
+/* Channels page: each channel is a card (owner, Nov 28, 2026). */
+.chan-grid > .chan-tile { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 16px 10px 14px; }
+.chan-grid > .chan-tile.chosen { border-color: var(--accent); }
+/* Its busyness level: the real level always, then "Automatic" or "Pinned" (accent color + pin). */
+.chan-tile .lvl { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 5px 9px; border: 1px solid transparent; border-radius: 10px; background: none; color: var(--muted); font-size: 12px; line-height: 1.3; max-width: 100%; }
+.chan-tile button.lvl:hover { border-color: var(--border); color: var(--text); }
+.chan-tile .lvl-txt { font-weight: 600; }
+.chan-tile .lvl-how { display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; opacity: .85; }
+.chan-tile .lvl.pinned, .chan-tile .lvl.pinned:hover { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.chan-tile .lvl-how svg { width: 12px; height: 12px; stroke-width: 2.2; }
 .chan-tile a.pic img, .chan-tile a.pic .ph { width: var(--chan-pic); height: var(--chan-pic); border-radius: 50%; object-fit: cover; background: var(--surface-3); }
 .chan-tile .n { font-weight: 600; line-height: 1.3; min-height: 2.6em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .filter { width: 100%; max-width: 520px; height: 42px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); padding: 0 14px; margin-bottom: 18px; }
@@ -432,6 +448,14 @@ input.input:focus, select.input:focus { border-color: var(--accent); outline: no
 [data-theme="light"] .seg button[aria-pressed="true"] { box-shadow: 0 1px 3px rgb(0 0 0 / .12); }
 .range { display: flex; align-items: center; gap: 12px; flex: none; }
 .range input { width: 160px; accent-color: var(--accent); }
+/* The track fills in the accent color up to the handle; the number floats above while dragging. */
+.range .track { position: relative; display: inline-flex; }
+.range input { -webkit-appearance: none; appearance: none; height: 6px; border-radius: 999px; background: linear-gradient(to right, var(--accent) var(--fill, 0%), var(--surface-3) var(--fill, 0%)); outline-offset: 6px; }
+.range input::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; border-radius: 50%; background: var(--accent); border: 2px solid var(--surface); box-shadow: 0 1px 3px rgb(0 0 0 / .35); cursor: pointer; }
+.range input::-moz-range-thumb { width: 18px; height: 18px; border-radius: 50%; background: var(--accent); border: 2px solid var(--surface); box-shadow: 0 1px 3px rgb(0 0 0 / .35); cursor: pointer; }
+.range input::-moz-range-track { height: 6px; border-radius: 999px; background: transparent; }
+.range .bubble { position: absolute; bottom: calc(100% + 8px); left: calc(9px + var(--at, 0) * (100% - 18px)); transform: translateX(-50%); padding: 2px 8px; border-radius: 8px; background: var(--accent); color: var(--accent-ink); font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; pointer-events: none; opacity: 0; transition: opacity .12s; }
+.range .bubble.on { opacity: 1; }
 .range output { min-width: 2ch; font-variant-numeric: tabular-nums; font-weight: 600; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 0 14px; }
 .chip { display: inline-flex; align-items: center; gap: 8px; padding: 4px 6px 4px 4px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); }
@@ -597,10 +621,10 @@ input.input:focus, select.input:focus { border-color: var(--accent); outline: no
 
 /* Thumbnail size (Settings → Appearance): the smallest a card may get; the grid still fits as
    many as it can and stretches them, so the number across follows the window. */
-:root { --card-min: 260px; --list-thumb: 360px; --chan-min: 150px; --chan-pic: 104px; }
-:root[data-cards="smaller"] { --card-min: 220px; --list-thumb: 300px; --chan-min: 132px; --chan-pic: 92px; }
-:root[data-cards="bigger"]  { --card-min: 300px; --list-thumb: 420px; --chan-min: 170px; --chan-pic: 118px; }
-:root[data-cards="biggest"] { --card-min: 360px; --list-thumb: 480px; --chan-min: 190px; --chan-pic: 132px; }
+:root { --card-min: 260px; --list-thumb: 360px; --chan-min: 176px; --chan-pic: 104px; }
+:root[data-cards="smaller"] { --card-min: 220px; --list-thumb: 300px; --chan-min: 164px; --chan-pic: 92px; }
+:root[data-cards="bigger"]  { --card-min: 300px; --list-thumb: 420px; --chan-min: 192px; --chan-pic: 118px; }
+:root[data-cards="biggest"] { --card-min: 360px; --list-thumb: 480px; --chan-min: 210px; --chan-pic: 132px; }
 
 /* Explore: YouTube's topic pages, one heading per section */
 .explore-note { margin: -8px 0 14px; }
@@ -662,7 +686,7 @@ button.gchip svg { width: 16px; height: 16px; }
 .gbulk { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: -6px 0 18px; }
 .gbulk .meta { color: var(--muted); font-size: 13px; flex: 1; min-width: 10em; }
 .chan-tile { position: relative; }
-.chan-tile .tick { position: absolute; top: 0; left: 50%; margin-left: calc(var(--chan-pic) / -2); display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border-radius: 7px; border: 1.5px solid var(--muted); background: var(--surface); color: var(--accent-ink); z-index: 1; }
+.chan-tile .tick { position: absolute; top: 10px; left: 50%; margin-left: calc(var(--chan-pic) / -2); display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border-radius: 7px; border: 1.5px solid var(--muted); background: var(--surface); color: var(--accent-ink); z-index: 1; }
 .chan-tile .tick[aria-checked="true"] { background: var(--accent); border-color: var(--accent); }
 .chan-tile .tick svg { width: 16px; height: 16px; stroke-width: 2.6; }
 .chan-tile.chosen a.pic img, .chan-tile.chosen a.pic .ph { outline: 3px solid var(--accent); outline-offset: 2px; }
@@ -800,3 +824,4 @@ body.gdrag-on, body.gdrag-on * { cursor: grabbing !important; }
 .managed-pill { --pill: var(--accent); display: inline-flex; align-items: center; gap: 6px; flex: none; height: 28px; padding: 0 12px 0 8px;
   border-radius: 999px; background: var(--pill); color: #fff; font-weight: 650; font-size: 13.5px; white-space: nowrap; }
 .managed-pill img { width: 17px; height: 17px; }
+.gbulk .confirm { flex-basis: 100%; }

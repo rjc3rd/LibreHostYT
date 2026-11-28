@@ -12,6 +12,7 @@ import * as library from './library.js';
 import * as settings from './settings.js';
 import * as backup from './backup.js';
 import * as feed from './feed.js';
+import * as channels from './channels.js';
 import * as images from './images.js';
 import * as starter from './starter.js';
 import * as importer from './importer.js';
@@ -173,6 +174,52 @@ async function home(force) {
 
 // ---- API ----
 
+// "More videos" on a channel page, from the channel's stored list first (0.7.0): only once the
+// stored videos run out does the VM ask YouTube, using the bookmark it saved with the list, and
+// it keeps the new batch. If YouTube no longer accepts that bookmark, the VM starts again from
+// the channel's newest batch and pages past what it already has, gently (a pause between
+// requests, at most 40), and keeps the new bookmark. That happens only on a click, and rarely.
+async function olderVideos(h) {
+  const m = /^stored:(UC[\w-]{22}):(\d{1,5})$/.exec(h);
+  if (!m) throw httpError(400, 'That list has expired. Reload the page to see it again.');
+  const [, id] = m, have = Number(m[2]);
+  let rec = channels.get(id);
+  const next = n => (n < (rec?.videos.length || 0) || (rec && !rec.end && rec.token) ? `stored:${id}:${n}` : null);
+  if (rec && have < rec.videos.length) {
+    const videos = rec.videos.slice(have, have + 30);
+    return { videos, playlists: [], posts: [], more: next(have + videos.length) };
+  }
+  if (!rec || rec.end) return { videos: [], playlists: [], posts: [], more: null };
+  let batch = null;
+  if (rec.token) {
+    try { batch = await youtube.channelVideosAfter(rec.token); }
+    catch (err) { console.error(`channel ${id}: saved bookmark refused (${err.message}); paging again`); channels.dropToken(id); }
+  }
+  if (!batch) {
+    // Page past the stored videos from the newest batch, one request at a time.
+    const known = new Set(rec.videos.map(v => v.id));
+    let page = await youtube.channelVideos(id);
+    let token = page.nextToken;
+    for (let i = 0; i < 40 && token; i++) {
+      await new Promise(r => setTimeout(r, 1500));
+      const b = await youtube.channelVideosAfter(token);
+      if (b.videos.some(v => !known.has(v.id))) { batch = b; break; }
+      token = b.token;
+      if (!token) batch = { videos: [], token: '' };
+    }
+    if (!batch) batch = { videos: [], token: '' };
+  }
+  let added = channels.addOlder(id, batch.videos.map(v => ({ ...v, channelId: id })), batch.token);
+  // A batch of videos the VM already had: carry on to the next one (at most 3), so a click
+  // always shows something new when the channel has more.
+  for (let i = 0; i < 3 && !added.length && batch.token; i++) {
+    batch = await youtube.channelVideosAfter(batch.token);
+    added = channels.addOlder(id, batch.videos.map(v => ({ ...v, channelId: id })), batch.token);
+  }
+  rec = channels.get(id);
+  return { videos: added, playlists: [], posts: [], more: next(have + added.length) };
+}
+
 // The VM's own time zone, which its nightly jobs follow (updates ~3 a.m., restarts 4 a.m.). Read
 // fresh from /etc/localtime each time, so a change with timedatectl shows without a restart; the
 // app shows every time in this zone, never the browser's (owner, Nov 28: privacy).
@@ -260,12 +307,28 @@ async function api(req, url, body) {
   if (m === 'GET' && p === '/search-more') { const r = await youtube.searchMore(q.get('h') || ''); return { items: filterList(r.items), more: r.more }; }
 
   if (m === 'GET' && (match = /^\/channel\/(UC[\w-]{22})$/.exec(p))) {
-    const c = await youtube.channelPage(match[1]);
-    library.updateChannelInfo(c.id, { name: c.name, avatar: c.avatar });
-    // A subscribed channel's newest videos go into the feed too (counts as its check).
-    try { feed.fromChannelPage(c.id, c.videos); } catch (err) { console.error(`feed from channel page: ${err.message}`); }
+    // The channel's stored list (0.7.0): opened again within 15 minutes, the page needs no request
+    // at all; otherwise one request gets the newest batch and the channel's details, and the newest
+    // videos join the stored list (and the feed, for a subscribed channel).
+    const id = match[1];
+    let rec = channels.get(id);
+    let c;
+    if (channels.infoFresh(rec)) c = { ...rec.info, videos: [], more: null };
+    else {
+      c = await youtube.channelPage(id);
+      library.updateChannelInfo(c.id, { name: c.name, avatar: c.avatar });
+      c.videos.nextToken = c.nextToken;
+      try { if (!feed.fromChannelPage(c.id, c.videos)) channels.topUp(c.id, c.videos, { name: c.name, token: c.nextToken }); } catch (err) { console.error(`channel page store: ${err.message}`); }
+      const { videos: _v, more: _m, nextToken: _t, ...info } = c;
+      channels.setInfo(c.id, info);
+      rec = channels.get(c.id);
+    }
+    channels.touch(c.id || id);
+    const list = rec?.videos?.length ? rec.videos : c.videos;
+    const shown = list.slice(0, 30);
+    const more = list.length > 30 || (rec && !rec.end && rec.token) ? `stored:${c.id || id}:${shown.length}` : (rec?.end ? null : c.more);
     const hist = library.history();
-    return { ...c, videos: c.videos.map(v => ({ ...v, channelId: c.id, channelName: c.name, ...(hist[v.id] ? { watched: true, progress: hist[v.id].progress } : {}) })) };
+    return { ...c, more, videos: shown.map(v => ({ ...v, channelId: c.id, channelName: c.name, ...(hist[v.id] ? { watched: true, progress: hist[v.id].progress } : {}) })) };
   }
   if (m === 'GET' && p === '/playlist') {
     const list = q.get('list') || '';
@@ -290,23 +353,61 @@ async function api(req, url, body) {
   if (m === 'GET' && p === '/channel-sorted') {
     const id = q.get('id') || '';
     if (!ID.test(id)) throw httpError(400, 'That is not a valid channel ID.');
-    const r = await youtube.channelSorted(id, q.get('sort') || '', q.get('from') || '');
+    const rec = q.get('sort') === 'latest' ? channels.get(id) : null;
+    const r = rec?.videos?.length
+      ? { videos: rec.videos.slice(0, 30), more: rec.videos.length > 30 || (!rec.end && rec.token) ? `stored:${id}:${Math.min(30, rec.videos.length)}` : null }
+      : await youtube.channelSorted(id, q.get('sort') || '', q.get('from') || '');
     const hist = library.history();
     return { ...r, videos: r.videos.map(v => (hist[v.id] ? { ...v, watched: true, progress: hist[v.id].progress } : v)) };
   }
   if (m === 'GET' && p === '/channel-more') {
-    const r = await youtube.channelMore(q.get('h') || '');
+    const h = q.get('h') || '';
+    const r = h.startsWith('stored:') ? await olderVideos(h) : await youtube.channelMore(h);
     const hist = library.history();
     return { ...r, videos: r.videos.map(v => (hist[v.id] ? { ...v, watched: true, progress: hist[v.id].progress } : v)) };
   }
 
+  // Busyness levels (0.7.0): what the Channels page shows, and pinning a level by hand.
+  if (m === 'GET' && p === '/levels') {
+    return { levels: feed.LEVELS.map(({ key, name, every }) => ({ key, name, every })),
+      items: Object.fromEntries(library.subscriptions().map(s => [s.id, feed.levelOf(s.id)])) };
+  }
+  if (m === 'POST' && p === '/levels/pin') {
+    // One channel ({ id }) or several ({ ids }, from the Channels page's selection).
+    const ids = Array.isArray(body.ids) ? body.ids.slice(0, 5000) : [body.id];
+    if (!ids.length || !ids.every(x => ID.test(x || ''))) throw httpError(400, 'That is not a valid channel ID.');
+    if (body.level && !feed.LEVELS.some(l => l.key === body.level)) throw httpError(400, 'That level does not exist.');
+    const out = feed.pinLevels(ids, body.level || '');
+    return Array.isArray(body.ids) ? { items: out } : out[body.id];
+  }
+  // Several at once from the Channels page; their videos are kept 30 days like any unsubscribe,
+  // so Undo (subscribe-many) brings everything back without asking YouTube.
+  if (m === 'POST' && p === '/unsubscribe-many') {
+    const ids = Array.isArray(body.ids) ? body.ids.filter(x => ID.test(x || '')).slice(0, 5000) : [];
+    const had = new Map(library.subscriptions().map(x => [x.id, x.groups || []]));
+    const list = library.unsubscribeMany(ids);
+    for (const id of ids) feed.forget(id, had.get(id));
+    return { subscriptions: list };
+  }
+  if (m === 'POST' && p === '/subscribe-many') {
+    const chans = Array.isArray(body.channels) ? body.channels.slice(0, 5000) : [];
+    return { subscriptions: library.subscribeMany(chans) };
+  }
   if (m === 'POST' && p === '/subscribe') {
     if (!ID.test(body.id)) throw httpError(400, 'That is not a valid channel ID.');
-    const list = library.subscribe(body);
+    // A brand-new channel arrives in no group (owner, Nov 26); one unsubscribed in the last 30
+    // days gets its groups back with its videos (owner, Nov 28).
+    const back = body.groups?.length ? body.groups : feed.goneGroups(body.id);
+    const list = library.subscribe({ ...body, groups: back });
     feed.checkChannel(body.id).catch(() => {});
     return { subscriptions: list };
   }
-  if (m === 'POST' && p === '/unsubscribe') { const list = library.unsubscribe(body.id); feed.forget(body.id); return { subscriptions: list }; }
+  if (m === 'POST' && p === '/unsubscribe') {
+    const had = library.subscriptions().find(x => x.id === body.id)?.groups || [];
+    const list = library.unsubscribe(body.id);
+    feed.forget(body.id, had);
+    return { subscriptions: list };
+  }
 
   // Groups
   if (m === 'POST' && p === '/groups/add') { const group = library.addGroup(body.name); return { group, groups: library.groups() }; }

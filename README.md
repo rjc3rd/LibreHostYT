@@ -13,8 +13,9 @@ project. LibreHost YT is unofficial and not affiliated with YouTube or Google.
 
 - **Subscriptions that are already up to date when you open them.** While the
   machine runs, the app checks your channels in the background, one at a time
-  with a pause in between. Busy channels are checked about every 20 minutes,
-  normal ones hourly, quiet ones every 6 hours. On an open Subscriptions page, a
+  with a pause in between. Each channel is checked according to how often it
+  posts: a very busy channel every 20 minutes, a quiet one once a day. The
+  Channels page shows each channel's level, and you can pin a different one. On an open Subscriptions page, a
   button counts new videos as they arrive and adds them when you click it, or by
   itself a few minutes later.
 - **No Google account, no sign-in.** Your subscriptions, watch history and
@@ -59,8 +60,10 @@ that stays on, or a Raspberry Pi) and the checking never stops: one channel at a
 with a pause in between, busy channels more often than quiet ones. So when you open the
 app in your browser, your Subscriptions page is already up to date; nothing has to be
 fetched while you wait. Your browser never asks YouTube for any of this: the page only shows
-what the app has already found. Opening a channel's page also counts as that channel's check,
-so a new video from it shows up in Subscriptions straight away. Home and Explore are lists the app reads from YouTube's pages for
+what the app has already found. The app also keeps every channel video it has been given, so it
+never asks YouTube for the same videos twice: a channel's page you have scrolled back through
+opens from the app the next time, and a channel you follow stays current through its regular
+checks. Channels you don't follow are kept for 30 days after you last looked at them. Home and Explore are lists the app reads from YouTube's pages for
 you: YouTube's own suggestions, and its News, Sports, Live and Music pages.
 
 **Your browser plays the video, straight from YouTube.** When you pick a video, the page
@@ -153,8 +156,8 @@ ssh you@<VM's IP>
 Then download LibreHost YT, unpack it and run the installer, all on the machine:
 
 ```
-wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v0.6.0.tar.gz
-tar -xzf v0.6.0.tar.gz && cd LibreHostYT-0.6.0
+wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v0.7.0.tar.gz
+tar -xzf v0.7.0.tar.gz && cd LibreHostYT-0.7.0
 sudo bash install.sh
 ```
 

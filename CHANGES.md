@@ -8,6 +8,29 @@ How the version numbers work: the last number (0.4.1, 0.4.2) goes up for fixes a
 improvements, which the app installs by itself at night. The middle number (0.5.0) goes up for
 new features, which the app offers and you install when you choose.
 
+## 0.7.0 (November 28, 2026)
+
+- The app keeps every channel video it has been given, so it never asks YouTube for the same
+  videos twice. A channel's page opens from what the app already has, and More videos continues
+  from where it left off, even days later. Channels you don't follow are kept for 30 days after
+  you last looked at them, and unsubscribing keeps a channel's videos for 30 days too, so
+  subscribing again brings everything back.
+- Each channel is checked according to how busy it is: Very busy every 20 minutes, Busy every
+  hour, Regular every 3 hours, Slow every 12 hours and Quiet once a day. The app works this out
+  from the channel's recent uploads and keeps it up to date. The Channels page shows each
+  channel's level, marked Automatic or Pinned, and you can pin a different one. Altogether the
+  app now asks YouTube far less often.
+- The Channels page shows each channel as a card. Ticking channels lets you change their group or
+  level, or unsubscribe from them, all at once.
+- A change in one tab now shows in your other open tabs of the app at once: subscribing,
+  unsubscribing, groups and levels.
+- Subscribing again to a channel within 30 days brings back its groups along with its videos.
+- Videos per channel goes from 1 to 25, and the slider shows the number while you drag it.
+- Buttons no longer move when another one appears beside them or changes its word. On a channel's
+  page the sort buttons are at the far right, then Block, Subscribe and the group button, and the
+  group button's place is kept until you subscribe. The watch page and History follow the same
+  order.
+
 ## 0.6.0 (November 28, 2026)
 
 - The Subscriptions page has one button for new videos, to the left of Latest, Popular and

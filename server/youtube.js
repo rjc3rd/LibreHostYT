@@ -100,19 +100,50 @@ function runsOf(t) {
 // --- channel videos (feed refresh) ---
 const VIDEOS_TAB = 'EgZ2aWRlb3PyBgQKAjoA';
 
+// YouTube's "next batch" bookmark inside a channel's Videos list, as plain text, so the VM can save
+// it with the channel's stored list and continue from there later (0.7.0; tested Nov 28, 2026: a
+// saved token used in a fresh request returns the next batch and the token after it).
+export function nextToken(node, depth = 0) {
+  // Only the "continuation item" at the end of the video list counts (Nov 28: other tokens, such
+  // as the description panel's or the sort chips', look alike but lead elsewhere).
+  if (!node || typeof node !== 'object' || depth > 16) return '';
+  if (node.type === 'ContinuationItem') {
+    const t = node.endpoint?.payload?.token;
+    return typeof t === 'string' && t.length > 40 ? t : '';
+  }
+  for (const k of Object.keys(node)) {
+    if (k === 'header' || k === 'metadata' || k === 'subscribe_button') continue;
+    const r = nextToken(node[k], depth + 1);
+    if (r) return r;
+  }
+  return '';
+}
+
+// The batch after a saved bookmark: { videos, token } (token '' at the end of the channel).
+export async function channelVideosAfter(token) {
+  const c = await yt();
+  return gate(async () => {
+    const res = await c.actions.execute('/browse', { continuation: token, parse: true });
+    const node = res.on_response_received_actions ?? res;
+    return { videos: collectVideos(node, 60), token: nextToken(node) };
+  });
+}
+
 export async function channelVideos(channelId) {
   const c = await yt();
   return gate(async () => {
     try {
       const res = await c.actions.execute('/browse', { browseId: channelId, params: VIDEOS_TAB, parse: true });
       const vids = collectVideos(res.contents ?? res, 60);
-      if (vids.length) return vids;
+      if (vids.length) { vids.nextToken = nextToken(res.contents ?? res); return vids; }
     } catch (err) {
       if (/404|not found|does not exist/i.test(err.message)) throw err;
     }
     const ch = await c.getChannel(channelId);
     const tab = await ch.getVideos();
-    return collectVideos(tab.videos ?? tab, 60);
+    const vids = collectVideos(tab.videos ?? tab, 60);
+    vids.nextToken = nextToken(tab);
+    return vids;
   });
 }
 
@@ -193,6 +224,7 @@ export async function channelPage(channelId) {
       handle: findText(ch.header, /^@/),
       videos: tab ? collectVideos(tab.videos ?? tab, 60) : [],
       more: tab?.has_continuation ? keep(tab) : null,
+      nextToken: tab?.has_continuation ? nextToken(tab) : '',
       // YouTube's own sort buttons for the Videos tab (Latest, Popular, Oldest), when it offers them.
       sorts: tab ? sortNames(tab) : [],
       sortFrom: tab ? keep(tab) : null,

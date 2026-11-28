@@ -7,6 +7,7 @@ import * as store from './store.js';
 import * as youtube from './youtube.js';
 import * as library from './library.js';
 import * as settings from './settings.js';
+import * as channels from './channels.js';
 
 const MANUAL_COOLDOWN_MS = 24 * 60 * 60 * 1000;   // "Check all channels now": once a day
 const MANUAL_PAUSE_MS = 3000;                      // between channels during that full check
@@ -91,6 +92,8 @@ function merge(id, vids, via) {
   if (merged.some(v => !old.has(v.id))) state.newAt = now;
   data.channels[id] = { checkedAt: now, via, error: '', fails: 0, videos: merged };
   store.saveSoon('feed', data, FEED_SAVE_MS);
+  // The same batch tops up the channel's stored list (0.7.0); no extra request.
+  try { channels.topUp(id, vids, { name: sub?.name || '', token: vids.nextToken || '' }); } catch (err) { console.error(`channels: ${id}: ${err.message}`); }
 }
 
 // Channels with no picture (imports from NewPipe, Google Takeout or OPML carry none) get it
@@ -107,31 +110,57 @@ async function fillPicture(sub) {
   } catch { /* the next day's check tries again */ }
 }
 
-// How often to check one channel, from how often it uploads:
-//   busy   (posted in the last 2 days, usually more than once a day): period / 3
-//   normal: period (about once an hour)
-//   quiet  (nothing new in 30 days): period x 6
-export function channelPace(ch, periodMs) {
+// How busy a channel is decides how often it is checked (0.7.0, owner approved Nov 28, 2026).
+// Worked out at every check from the gaps between its newest uploads, so it follows a channel that
+// speeds up or slows down. A level can be pinned on the Channels page; pinned levels stay.
+export const LEVELS = [
+  { key: 'verybusy', name: 'Very busy', every: 20 * 60000 },
+  { key: 'busy', name: 'Busy', every: 60 * 60000 },
+  { key: 'regular', name: 'Regular', every: 3 * 3600000 },
+  { key: 'slow', name: 'Slow', every: 12 * 3600000 },
+  { key: 'quiet', name: 'Quiet', every: 24 * 3600000 },
+];
+const LEVEL = Object.fromEntries(LEVELS.map(l => [l.key, l]));
+const DAY = 86400000;
+export function autoLevel(ch) {
   const times = (ch?.videos || []).filter(v => !v.upcoming && v.published).map(v => v.published).sort((a, b) => b - a).slice(0, 6);
-  if (!times.length) return { kind: 'normal', every: periodMs };
-  const latestAge = Date.now() - times[0];
+  if (!times.length) return 'quiet';
+  const last = Date.now() - times[0];
+  if (last > 90 * DAY) return 'quiet';                    // nothing in 3 months
+  if (times.length < 2) return 'regular';
   const gaps = times.slice(1).map((t, i) => times[i] - t).sort((a, b) => a - b);
-  const median = gaps.length ? gaps[Math.floor(gaps.length / 2)] : Infinity;
-  if (latestAge < 2 * 86400000 && median < 86400000) return { kind: 'busy', every: Math.max(15 * 60000, periodMs / 3) };
-  if (latestAge > 30 * 86400000) return { kind: 'quiet', every: periodMs * 6 };
-  return { kind: 'normal', every: periodMs };
+  const median = gaps[Math.floor(gaps.length / 2)];
+  if (median < DAY && last < 2 * DAY) return 'verybusy';  // several a day, and posting now
+  if (median < 2.5 * DAY) return 'busy';                  // most days
+  if (median < 10 * DAY) return 'regular';                // about weekly
+  if (median < 45 * DAY) return 'slow';                   // about monthly
+  return 'quiet';
 }
+const pins = () => store.load('levels', {});
+// { key, name, every, pinned, auto }: auto is what the app would choose without a pin.
+export function levelOf(id, ch = feedData().channels[id]) {
+  const auto = ch?.videos ? autoLevel(ch) : '';
+  const pin = LEVEL[pins()[id]] ? pins()[id] : '';
+  const key = pin || auto || 'regular';
+  return { key, name: LEVEL[key].name, every: LEVEL[key].every, pinned: !!pin, auto, checked: !!ch?.checkedAt };
+}
+export function pinLevels(ids, key) {
+  const p = { ...pins() };
+  for (const id of ids) { if (LEVEL[key]) p[id] = key; else delete p[id]; }
+  store.save('levels', p);
+  return Object.fromEntries(ids.map(id => [id, levelOf(id)]));
+}
+export const pinLevel = (id, key) => pinLevels([id], key)[id];
 
 function due() {
   const data = feedData();
-  const period = CHECK_PERIOD_MS;
   const now = Date.now();
   return library.subscriptions()
     .map(x => {
       const ch = data.channels[x.id];
       const at = ch?.checkedAt || 0;
       // Channels that keep failing are retried less often.
-      const every = channelPace(ch, period).every * Math.min(8, 2 ** Math.min(ch?.fails || 0, 3));
+      const every = levelOf(x.id, ch).every * Math.min(8, 2 ** Math.min(ch?.fails || 0, 3));
       return { id: x.id, overdue: now - at - every };
     })
     .filter(x => x.overdue >= 0)
@@ -157,23 +186,46 @@ async function tick() {
 export function start() {
   pruneUnsubscribed();
   if (!state.timer) state.timer = setTimeout(tick, 5000);
+  sweepChannels();
+  setInterval(sweepChannels, 6 * 3600000).unref?.();
+}
+function sweepChannels() {
+  try {
+    const n = channels.sweep(new Set(library.subscriptions().map(s => s.id)));
+    if (n) console.log(`channels: let go of ${n} stored channel list${n === 1 ? '' : 's'} (not subscribed, unused for 30 days)`);
+  } catch (err) { console.error(`channels: sweep: ${err.message}`); }
+  pruneUnsubscribed();
 }
 
-// Stored videos of a channel that's no longer subscribed are dropped (they used to stay
-// forever and only made the file bigger).
-export function forget(id) {
+// Unsubscribing keeps a channel's videos for 30 days, so subscribing again (an accidental click)
+// brings everything back; then they go quietly (owner, Nov 28, 2026). Before 0.7.0 they were
+// dropped at once.
+const GONE_KEEP_MS = 30 * DAY;
+export function forget(id, groups = []) {
   const data = feedData();
-  if (!data.channels[id]) return;
-  delete data.channels[id];
+  const ch = data.channels[id] || (data.channels[id] = { videos: [], checkedAt: 0 });
+  if (!ch.goneAt) ch.goneAt = Date.now();
+  // Its groups come back too when it is followed again within the 30 days (owner, Nov 28).
+  if (groups?.length) ch.goneGroups = groups;
   store.saveSoon('feed', data, FEED_SAVE_MS);
+  channels.touch(id, true);
+}
+// The groups of a channel unsubscribed in the last 30 days, for subscribing again.
+export function goneGroups(id) {
+  const ch = feedData().channels[id];
+  return ch?.goneAt && Date.now() - ch.goneAt < GONE_KEEP_MS ? ch.goneGroups || [] : [];
 }
 function pruneUnsubscribed() {
   const data = feedData();
   const subs = new Set(library.subscriptions().map(s => s.id));
-  const gone = Object.keys(data.channels).filter(id => !subs.has(id));
-  if (!gone.length) return;
-  for (const id of gone) delete data.channels[id];
-  store.save('feed', data);
+  const now = Date.now();
+  let changed = false;
+  for (const [id, ch] of Object.entries(data.channels)) {
+    if (subs.has(id)) { if (ch.goneAt) { delete ch.goneAt; changed = true; } continue; }
+    if (!ch.goneAt) { ch.goneAt = now; changed = true; }
+    else if (now - ch.goneAt > GONE_KEEP_MS) { delete data.channels[id]; changed = true; }
+  }
+  if (changed) store.save('feed', data);
 }
 
 // Settings → "Check all channels now": every channel, one at a time with a pause between them,
@@ -203,9 +255,8 @@ export function status() {
   const subs = library.subscriptions();
   const checked = subs.map(s => data.channels[s.id]?.checkedAt || 0);
   const failing = subs.filter(s => data.channels[s.id]?.error).map(s => ({ id: s.id, name: s.name, error: data.channels[s.id].error }));
-  const period = CHECK_PERIOD_MS;
-  const pace = { busy: 0, normal: 0, quiet: 0 };
-  for (const s of subs) pace[channelPace(data.channels[s.id], period).kind]++;
+  const pace = Object.fromEntries(LEVELS.map(l => [l.key, 0]));
+  for (const s of subs) pace[levelOf(s.id, data.channels[s.id]).key]++;
   return {
     running: state.running, done: state.done, total: state.total, pace,
     lastUpdated: checked.length ? Math.max(...checked) : 0,
