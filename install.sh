@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # LibreHost YT installer, for a fresh Debian 13 (trixie) machine inside your own
-# network: a VM on your computer or a Raspberry Pi. Asks no questions.
+# network: a VM on your computer or a Raspberry Pi. On a first install it asks one question:
+# which time zone the machine's clock should use.
 #
 #   sudo bash install.sh                  install, or update (keeps your data)
 #   sudo bash install.sh --allow-lan      let every device on your home network in
 #   sudo bash install.sh --host-only      only the computer running this VM
 #   sudo bash install.sh --name tv.lan    add a name to the HTTPS certificate (.lan, .home.arpa, .local)
+#   sudo bash install.sh --timezone America/Chicago   set the clock's time zone without asking
 #   sudo bash install.sh --uninstall      remove the app (your data is kept)
 #   sudo bash install.sh --debug          show every command (for troubleshooting)
 #
@@ -37,13 +39,15 @@ die()  {
 usage() { sed -n '2,/^set -E/{/^#/p}' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
 
 # ---------------- options ----------------
-ACCESS_FLAG=""; NAMES_FLAG=(); UNINSTALL=""; DEBUG=""; AUTO=""
+ACCESS_FLAG=""; NAMES_FLAG=(); UNINSTALL=""; DEBUG=""; AUTO=""; TZ_FLAG=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --allow-lan) ACCESS_FLAG=lan ;;
     --host-only) ACCESS_FLAG=host ;;
     --name) [[ $# -ge 2 ]] || die "--name needs a name after it, e.g. --name tv.lan"; NAMES_FLAG+=("$(tr 'A-Z' 'a-z' <<<"$2")"); shift ;;
     --name=*) NAMES_FLAG+=("$(tr 'A-Z' 'a-z' <<<"${1#--name=}")") ;;
+    --timezone) [[ $# -ge 2 ]] || die "--timezone needs a time zone name after it, e.g. --timezone America/Chicago"; TZ_FLAG=$2; shift ;;
+    --timezone=*) TZ_FLAG=${1#--timezone=} ;;
     --uninstall) UNINSTALL=1 ;;
     --debug) DEBUG=1 ;;
     --auto-update) AUTO=1 ;;
@@ -70,7 +74,13 @@ exec > >(tee -a "$LOG") 2>&1
 printf '\n===== %s  install.sh %s =====\n' "$(date -u +%FT%TZ)" "$*" >>"$LOG"
 [[ -n $DEBUG ]] && set -x
 
-STEP=0; TOTAL=11; STEP_NAME=""
+# A wrong --timezone stops here, before anything is changed (step 5 sets it).
+if [[ -n $TZ_FLAG && $TZ_FLAG != UTC && $TZ_FLAG != Etc/UTC ]] && ! { [[ $TZ_FLAG =~ ^[A-Za-z][A-Za-z0-9_+/-]*$ && -f /usr/share/zoneinfo/$TZ_FLAG ]] \
+  && timedatectl list-timezones 2>/dev/null | grep -qxF "$TZ_FLAG"; }; then
+  die "--timezone $TZ_FLAG: that is not a time zone name this machine knows. Use a name such as America/Chicago or Europe/Berlin (list them all with: timedatectl list-timezones)."
+fi
+
+STEP=0; TOTAL=12; STEP_NAME=""
 step() { STEP=$((STEP + 1)); STEP_NAME=$1; printf '\n\033[1m[%d/%d] %s\033[0m\n' "$STEP" "$TOTAL" "$1"; }
 trap 'rc=$?; printf "\n\033[1;31mStopped at step %s (%s), line %s.\033[0m\n" "$STEP" "$STEP_NAME" "$LINENO" >&2; printf "Full log: sudo less %s\nRun the same command again with --debug for more detail.\n" "$LOG" >&2; exit $rc' ERR
 
@@ -196,7 +206,78 @@ else
 fi
 systemctl enable --now avahi-daemon >/dev/null 2>&1 || true
 
-# ---------------- 5. app files ----------------
+# ---------------- 5. time zone ----------------
+# The nightly jobs follow this machine's clock: app updates around 3 a.m., restarts at 4 a.m.
+# when an update needs one, and the app shows every time in this zone. Asked once, on a first
+# install (owner, Nov 28, 2026); updates and reinstalls keep what is set.
+step "Time zone"
+zone_now() { local z; z=$(timedatectl show -p Timezone --value 2>/dev/null || true)
+  [[ -n $z ]] || z=$(readlink /etc/localtime 2>/dev/null | sed -n 's#.*zoneinfo/##p')
+  case "$z" in ''|Etc/UTC|Etc/Universal|Universal|Zulu) z=UTC ;; esac; printf '%s' "$z"; }
+zone_ok() { [[ $1 == UTC ]] || { [[ $1 =~ ^[A-Za-z][A-Za-z0-9_+/-]*$ && -f /usr/share/zoneinfo/$1 ]] \
+  && timedatectl list-timezones 2>/dev/null | grep -qxF "$1"; }; }
+zone_set() {
+  timedatectl set-timezone "$1" 2>/dev/null || {
+    ln -sfn "/usr/share/zoneinfo/$1" /etc/localtime && echo "$1" >/etc/timezone; }
+}
+zone_clock() { TZ=$1 date '+%-I:%M %p'; }
+TZ_NOW=$(zone_now)
+ZONES=(UTC America/New_York America/Chicago America/Denver America/Phoenix America/Los_Angeles America/Anchorage Pacific/Honolulu)
+ZNAMES=("UTC" "Eastern time (New York)" "Central time (Chicago)" "Mountain time (Denver)" "Arizona (Phoenix, no daylight saving)" "Pacific time (Los Angeles)" "Alaska (Anchorage)" "Hawaii (Honolulu)")
+zone_name() { local i; for i in "${!ZONES[@]}"; do [[ ${ZONES[$i]} == "$1" ]] && { printf '%s' "${ZNAMES[$i]}"; return; }; done; printf '%s' "$1"; }
+TZ_NEW=""
+if [[ -n $TZ_FLAG ]]; then
+  [[ $TZ_FLAG == Etc/UTC ]] && TZ_FLAG=UTC
+  zone_ok "$TZ_FLAG" || die "--timezone $TZ_FLAG: that is not a time zone name this machine knows. Use a name such as America/Chicago or Europe/Berlin (list them all with: timedatectl list-timezones)."
+  TZ_NEW=$TZ_FLAG
+elif [[ -n $AUTO || -n $UPDATE ]]; then
+  :  # updates and reinstalls keep the clock as it is
+elif ! ( : </dev/tty ) 2>/dev/null; then
+  say "  Nobody is here to answer, so the clock stays as it is (to choose, run the installer with"
+  say "  --timezone and a name such as America/Chicago)."
+else
+  exec 3</dev/tty
+  say "  This machine's clock is set to $(zone_name "$TZ_NOW"), where it is $(zone_clock "$TZ_NOW") now."
+  say "  LibreHost YT installs its updates around 3 a.m. and restarts the machine at 4 a.m. when"
+  say "  an update needs it, both by this clock, so it should match where you live."
+  say ""
+  say "    1) Keep $(zone_name "$TZ_NOW")"
+  n=2
+  for i in "${!ZONES[@]}"; do
+    [[ ${ZONES[$i]} == "$TZ_NOW" ]] && continue
+    printf '    %d) %s\n' "$n" "${ZNAMES[$i]}"; PICK[$n]=${ZONES[$i]}; n=$((n + 1))
+  done
+  printf '    %d) Another time zone (you type its name, such as Europe/Berlin)\n' "$n"; OTHER=$n
+  for try in 1 2 3; do
+    printf '\n  Choose a number and press Enter (just Enter keeps it): '
+    ans=""; read -r ans <&3 || ans=""; ans=${ans//[[:space:]]/}
+    [[ -z $ans || $ans == 1 ]] && break
+    if [[ $ans =~ ^[0-9]+$ && -n ${PICK[$ans]:-} ]]; then TZ_NEW=${PICK[$ans]}; break; fi
+    typed=""
+    if [[ $ans == "$OTHER" ]]; then
+      printf '  Type the time zone name (for example Europe/London or Asia/Tokyo): '
+      ans=""; read -r ans <&3 || ans=""; ans=${ans//[[:space:]]/}; typed=1
+    fi
+    [[ $ans == Etc/UTC ]] && ans=UTC
+    if [[ -n $ans ]] && zone_ok "$ans"; then TZ_NEW=$ans; break; fi
+    if [[ -n $typed ]]; then
+      say "  This machine does not know a time zone called \"$ans\". Names look like America/Chicago or"
+      say "  Europe/Berlin, and capital letters matter. Please try again."
+    else
+      say "  \"$ans\" is not one of the numbers above. Please try again."
+    fi
+  done
+  exec 3<&-
+fi
+if [[ -n $TZ_NEW && $TZ_NEW != "$TZ_NOW" ]]; then
+  zone_set "$TZ_NEW"
+  TZ_NOW=$(zone_now)
+  say "  The clock now uses $(zone_name "$TZ_NOW"), where it is $(zone_clock "$TZ_NOW")."
+else
+  say "  The clock stays on $(zone_name "$TZ_NOW"), where it is $(zone_clock "$TZ_NOW")."
+fi
+
+# ---------------- 6. app files ----------------
 step "Installing LibreHost YT $APP_VERSION"
 getent group $APP >/dev/null || groupadd --system $APP
 id -u $APP >/dev/null 2>&1 || useradd --system --gid $APP --home-dir "$DATA" --no-create-home --shell /usr/sbin/nologin $APP
@@ -211,9 +292,9 @@ ln -sfn "$REL" "$OPT/current.new" && mv -Tf "$OPT/current.new" "$OPT/current"
 # keep the newest 3 releases
 ls -1dt "$OPT"/releases/* | tail -n +4 | xargs -r rm -rf
 say "  Code: $REL"
-say "  Data: $DATA ($( [[ -n $UPDATE ]] && echo 'kept as it was' || echo 'new, starts with 6 starter channels'))"
+say "  Data: $DATA ($( [[ -n $UPDATE ]] && echo 'kept as it was' || echo 'new, starts with 8 starter channels'))"
 
-# ---------------- 6. certificate ----------------
+# ---------------- 7. certificate ----------------
 step "HTTPS certificate (signed by this install's own local authority)"
 install -d -m 0755 "$ETC"
 cat >"$CONF" <<EOF
@@ -227,7 +308,7 @@ install -m 0755 "$SRC/installer/$APP-cert.sh" /usr/local/sbin/$APP-cert
 /usr/local/sbin/$APP-cert
 say "  Covers: $(tr '\n' ' ' <"$ETC/cert-names.txt")"
 
-# ---------------- 7. web server ----------------
+# ---------------- 8. web server ----------------
 step "Web server (nginx)"
 if [[ $ACCESS == host ]]; then ALLOW="    allow $GATEWAY;"
 else ALLOW=$'    allow 10.0.0.0/8;\n    allow 172.16.0.0/12;\n    allow 192.168.0.0/16;'; fi
@@ -306,7 +387,7 @@ nginx -t -q || die "nginx did not accept the new site settings (see the lines ab
 systemctl enable nginx >/dev/null 2>&1
 systemctl reload-or-restart nginx
 
-# ---------------- 8. services ----------------
+# ---------------- 9. services ----------------
 step "Starting the app"
 install -m 0644 "$SRC/installer/$APP.service" /etc/systemd/system/$APP.service
 cat >/etc/systemd/system/$APP-cert.service <<EOF
@@ -374,7 +455,7 @@ systemctl enable $APP.service $APP-cert.timer $APP-update.timer $APP-update.path
 systemctl start $APP-cert.timer $APP-update.timer $APP-update.path
 systemctl restart $APP.service
 
-# ---------------- 9. automatic updates ----------------
+# ---------------- 10. automatic updates ----------------
 step "Automatic updates and restarts"
 cat >/etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
 APT::Periodic::Update-Package-Lists "1";
@@ -407,7 +488,7 @@ systemctl daemon-reload
 systemctl enable --now apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
 say "  Debian updates install by themselves every night; the machine restarts at 04:00 when one needs it."
 
-# ---------------- 10. check ----------------
+# ---------------- 11. check ----------------
 step "Checking that it works"
 ok=""
 for _ in $(seq 1 30); do
@@ -420,7 +501,7 @@ curl -fsS --cacert "$ETC/ca.crt" "https://$IP/healthz" >/dev/null || die "HTTPS 
 curl -fsS --cacert "$ETC/ca.crt" "https://$IP:8443/healthz" >/dev/null || die "The HTTPS check port (8443) does not answer."
 say "  App, HTTP and HTTPS all answer."
 
-# ---------------- 11. done ----------------
+# ---------------- 12. done ----------------
 step "Done"
 say ""
 bold "LibreHost YT is running. Open:  http://$IP/"
@@ -441,8 +522,9 @@ say "    The connection is still encrypted. Choose Advanced, then continue."
 say "    Optional: add the authority to your browser to get rid of the warning and \"Not secure\""
 say "    for good (the app shows how, under \"Why the warning?\"). Its fingerprint (SHA-256):"
 say "    $(openssl x509 -in "$ETC/ca.crt" -noout -fingerprint -sha256 | cut -d= -f2)"
-say "  Updates: Debian updates and restarts are automatic (04:00). The app installs its own small"
-say "    updates at night, and Settings → Updates offers bigger ones (you can turn this off there)."
+say "  Updates: Debian updates and restarts are automatic (restarts at 04:00). The app installs its"
+say "    own small updates at night, and Settings → Updates offers bigger ones (you can turn this off"
+say "    there). Both follow this machine's clock: $(zone_name "$TZ_NOW")."
 say "  Backup: Settings → Data → Download a copy."
 say "  Log of this install: $LOG"
 if [[ -f /var/run/reboot-required ]]; then

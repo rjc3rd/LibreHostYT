@@ -147,25 +147,26 @@ ssh you@<VM's IP>
 Then download LibreHost YT, unpack it and run the installer, all on the machine:
 
 ```
-wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v0.5.0.tar.gz
-tar -xzf v0.5.0.tar.gz && cd LibreHostYT-0.5.0
+wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v0.5.1.tar.gz
+tar -xzf v0.5.1.tar.gz && cd LibreHostYT-0.5.1
 sudo bash install.sh
 ```
 
 Already logged in as root? Leave out `sudo`.
 
-The installer is the only command that does any work. It asks no questions; the only thing you type is your
-own password for `sudo`. It takes a few minutes and:
+The installer is the only command that does any work. It asks one question, which time zone the
+machine's clock should use, and the only other thing you type is your own password for `sudo`. It takes a few minutes and:
 
 1. checks the machine (Debian 13, free space, internet, a home-network address);
 2. **updates the whole system first** (`apt update` and a full upgrade);
 3. installs Node.js, nginx and a few small tools from Debian;
 4. renames the machine from Debian's default `debian` to `librehost-yt` (a name you
    chose yourself is kept);
-5. installs the app in `/opt/librehost-yt`, with your data in `/var/lib/librehost-yt`;
-6. makes this install's own local certificate authority and HTTPS certificate (see [HTTPS](#https));
-7. sets up nginx and starts the app;
-8. turns on automatic Debian updates and the app's own nightly update check (see [Updates](#updates)).
+5. asks which time zone the machine's clock should use (see [Time zone](#time-zone));
+6. installs the app in `/opt/librehost-yt`, with your data in `/var/lib/librehost-yt`;
+7. makes this install's own local certificate authority and HTTPS certificate (see [HTTPS](#https));
+8. sets up nginx and starts the app;
+9. turns on automatic Debian updates and the app's own nightly update check (see [Updates](#updates)).
 
 It ends with:
 
@@ -197,6 +198,32 @@ To change it, run the installer again with an option:
 sudo bash install.sh --allow-lan     # every device on your home network
 sudo bash install.sh --host-only     # only the computer running the VM
 ```
+
+### Time zone
+
+The machine does its upkeep at night. The app checks for updates between 02:30 and 03:15, and
+the machine restarts at 04:00 when an update needs a restart. Both times follow the machine's own
+clock, so on a first install the installer shows which time zone the clock uses and asks whether
+to keep it:
+
+```
+  This machine's clock is set to UTC, where it is 9:16 AM now.
+  LibreHost YT installs its updates around 3 a.m. and restarts the machine at 4 a.m. when
+  an update needs it, both by this clock, so it should match where you live.
+
+    1) Keep UTC
+    2) Eastern time (New York)
+    3) Central time (Chicago)
+    ...
+    9) Another time zone (you type its name, such as Europe/Berlin)
+```
+
+Press Enter to keep the time zone, or choose the one you live in. If Debian's own installer asked
+where you live, the clock is usually right already; ready-made images and cloud servers often
+start on UTC. The app shows every time in this zone, followed by the zone's name, and it never
+reads the time zone of your browser. Updates and reinstalls don't ask again. To change the time
+zone later, run `sudo dpkg-reconfigure tzdata`. To set it without the question, for example from
+a script, add `--timezone America/Chicago` (or another name) to the install command.
 
 Either way, only private network addresses ever get in, never the internet.
 

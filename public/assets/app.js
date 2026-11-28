@@ -208,6 +208,7 @@ async function loadState() {
   S.settings = st.settings; S.subs = st.subscriptions; S.groups = st.groups || []; S.blocked = st.blocked;
   S.saved = new Set(st.savedIds); S.feed = st.feed; S.version = st.version;
   S.build = st.build || '';
+  S.timeZone = st.timeZone || 'UTC';
   S.updates = st.updates || { mode: 'unavailable' };
   S.damaged = st.damaged || [];
   S.fresh = !!st.fresh; S.starter = st.starter || 0; S.https = st.https || { available: false, names: [] };
@@ -2436,24 +2437,46 @@ function viewSettings(view) {
 // ---------------- Updates (Settings → Updates, and the notes after an update) ----------------
 // The nightly updater runs as root on the VM (installer/librehost-yt-update.mjs); the page only
 // shows what it last did and asks it to check or install (server/updates.js).
-const fmtDay = d => d.toLocaleDateString(undefined, { month: 'long', day: 'numeric' });
+// Every clock time is shown in the VM's own time zone, the one its nightly jobs follow (the
+// installer asks for it; owner, Nov 28). The browser's zone is never used, and the zone's
+// short name always follows the time.
+const zoneOpt = () => {
+  const z = S.timeZone;
+  if (!z) return {};
+  try { new Intl.DateTimeFormat('en-US', { timeZone: z }); return { timeZone: z }; } catch { return {}; }
+};
+// "Central Time (UTC−6)" or "UTC", for the Settings line about the VM's clock.
+function zoneWords() {
+  const z = S.timeZone || 'UTC';
+  if (/^(UTC|Etc\/UTC|GMT|Etc\/GMT)$/.test(z)) return 'UTC';
+  const part = (style) => { try { return new Intl.DateTimeFormat('en-US', { timeZone: z, timeZoneName: style }).formatToParts(new Date()).find(p => p.type === 'timeZoneName')?.value || ''; } catch { return ''; } };
+  const name = part('longGeneric') || z.replace(/_/g, ' ');
+  const off = part('shortOffset').replace(/^GMT/, 'UTC').replace('-', '−');
+  return off && off !== name ? `${name} (${off === 'UTC' ? 'UTC' : off})` : name;
+}
+const fmtDay = d => d.toLocaleDateString(undefined, { month: 'long', day: 'numeric', ...zoneOpt() });
+// The calendar day of a moment in the VM's zone, as a number of days, so "today" and
+// "yesterday" follow that zone too.
+const dayNumber = d => Date.parse(new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', ...zoneOpt() }).format(d)) / 86400000;
 // True when version a is newer than version b ("0.4.10" > "0.4.9").
 const newer = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
 // What the updater last found, minus anything this copy already has (someone may have run
 // the installer by hand since the last check).
 const offered = st => (st?.available && newer(st.available.version, S.version) ? st.available : null);
-// "last night", "today", "yesterday" or "on November 28", for when an update happened.
+// When an update happened, with the exact time and its zone: "at 3:13 AM CST" (today),
+// "yesterday at 3:13 AM CST" or "on November 26 at 9:13 AM UTC". Not "last night" (owner,
+// Nov 28): an install started by hand at 4:41 AM was called "last night".
 function whenWords(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  const day = new Date(d); day.setHours(0, 0, 0, 0);
-  const days = Math.round((today - day) / 86400000);
-  if (days === 0) return d.getHours() < 7 ? 'last night' : 'today';
-  if (days === 1) return d.getHours() >= 20 ? 'last night' : 'yesterday';
-  return `on ${fmtDay(d)}`;
+  const days = Math.round(dayNumber(new Date()) - dayNumber(d));
+  // Browsers name zones without a short name "GMT+9"; the app says UTC everywhere.
+  const at = `at ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short', ...zoneOpt() }).replace(/\bGMT(?=[+−-]|$)/, 'UTC').replace(/UTC-/, 'UTC−')}`;
+  if (days === 0) return at;
+  if (days === 1) return `yesterday ${at}`;
+  return `on ${fmtDay(d)} ${at}`;
 }
-const timeWords = iso => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? '' : `${whenWords(iso).replace(/^on /, '')} at ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`; };
+const timeWords = whenWords;
 
 // Asks the server until the updater has finished (it writes a new status when done). The app
 // restarts during an install, so failed requests in between are expected.
@@ -2514,6 +2537,10 @@ function updatesSection(sw) {
     rows.length = 0; // the heading and the switch stay put (keyboard focus); the rest is redrawn
     const check = h('button', { class: 'btn quiet', disabled: !!busy || u().pending, onclick: () => ask('check') }, icon('refresh'), 'Check now');
     rows.push(h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, `Version ${S.version}`), h('div', { class: 'd', role: 'status' }, statusLine())), check));
+    // The VM's clock decides when the night work happens (owner, Nov 28). The installer asks for
+    // it on a first install; dpkg-reconfigure tzdata changes it later.
+    rows.push(h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, 'Time zone'),
+      h('div', { class: 'd' }, `Your VM’s clock is set to ${zoneWords()}. Updates install around 3 a.m. and the VM restarts at 4 a.m. when an update needs it, both by this clock, and the app shows every time in this zone. To change it, run `, h('code', { class: 'cmd' }, 'sudo dpkg-reconfigure tzdata'), ' on the VM.'))));
 
     if (st?.result === 'updated' && st.last?.to === S.version && st.last.notes?.length) {
       rows.push(h('div', { class: 'row col' }, h('div', { class: 'l' }, h('div', {}, `What changed in ${st.last.to}`),

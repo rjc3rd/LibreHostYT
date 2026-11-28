@@ -662,6 +662,8 @@ button.gchip svg { width: 16px; height: 16px; }
 .why .opt { border-top: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border)); margin-top: 12px; padding-top: 4px; }
 .addr { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .addr code, .cert code { font-family: ui-monospace, monospace; font-size: 12.5px; background: var(--surface-2); border-radius: 6px; padding: 1px 6px; overflow-wrap: anywhere; }
+/* A command to type, kept on one line (Settings → Updates → Time zone). */
+.settings code.cmd { font-family: ui-monospace, monospace; font-size: 12.5px; background: var(--surface-2); border-radius: 6px; padding: 1px 6px; white-space: nowrap; }
 .cert section { padding-block: 10px 16px; }
 .cert p { line-height: 1.55; }
 .cert ol, .cert ul { padding-left: 1.3em; line-height: 1.6; }

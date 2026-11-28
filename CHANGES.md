@@ -8,6 +8,18 @@ How the version numbers work: the last number (0.4.1, 0.4.2) goes up for fixes a
 improvements, which the app installs by itself at night. The middle number (0.5.0) goes up for
 new features, which the app offers and you install when you choose.
 
+## 0.5.1 (November 28, 2026)
+
+- Times in the app now follow your VM's own clock and show the name of its time zone, for example
+  "updated itself to 0.5.1 at 3:05 AM CST". Settings → Updates says which time zone the clock uses
+  and how to change it. The app never reads your browser's time zone.
+- On a first install, the installer asks which time zone the machine's clock should use, because
+  the nightly updates and restarts follow that clock. Pressing Enter keeps the current one, and
+  `--timezone` sets it without asking.
+- The note after an update gives the exact time instead of "last night", which was also used for
+  an update installed by hand early in the morning.
+- The installer now says that a new install starts with eight channels, as it has since 0.5.0.
+
 ## 0.5.0 (November 27, 2026)
 
 - New videos now appear on Subscriptions without reloading the page. A button next to Refresh

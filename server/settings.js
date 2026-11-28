@@ -5,7 +5,7 @@ import * as store from './store.js';
 export const DEFAULTS = {
   // Updates (Settings → Updates; read by the nightly updater, installer/librehost-yt-update.mjs)
   autoUpdate: true,           // install small updates (0.4.1 → 0.4.2) by themselves at night
-  updateSeen: '',             // the version whose "updated last night" note was closed
+  updateSeen: '',             // the version whose "updated itself to …" note was closed
   updateOfferSeen: '',        // the bigger version whose "is available" note was closed
   theme: 'system',            // 'system' | 'dark' | 'light'
   palette: 'libre',           // color theme, the same five as Libre Host Panel

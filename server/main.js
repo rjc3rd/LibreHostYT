@@ -165,6 +165,18 @@ async function home(force) {
 }
 
 // ---- API ----
+
+// The VM's own time zone, which its nightly jobs follow (updates ~3 a.m., restarts 4 a.m.). Read
+// fresh from /etc/localtime each time, so a change with timedatectl shows without a restart; the
+// app shows every time in this zone, never the browser's (owner, Nov 28: privacy).
+function machineZone() {
+  let z = '';
+  try { z = (fs.readlinkSync(process.env.LIBREHOST_YT_LOCALTIME || '/etc/localtime').split('zoneinfo/')[1] || '').replace(/^posix\//, ''); } catch { /* no link */ }
+  if (!z) try { z = fs.readFileSync('/etc/timezone', 'utf8').trim(); } catch { /* none */ }
+  if (z === 'Etc/UTC' || z === 'Etc/Universal' || z === 'Universal' || z === 'Zulu') z = 'UTC';
+  try { new Intl.DateTimeFormat('en-US', { timeZone: z || 'x' }); return z; } catch { return 'UTC'; }
+}
+
 async function api(req, url, body) {
   const p = url.pathname.replace(/^\/api/, '');
   const q = url.searchParams;
@@ -173,7 +185,7 @@ async function api(req, url, body) {
 
   if (m === 'GET' && p === '/build') return { version: VERSION, build: BUILD }; // tiny: open pages ask now and then
   if (m === 'GET' && p === '/state') {
-    return { version: VERSION, build: BUILD, settings: settings.get(), fresh: settings.isFresh(), subscriptions: library.subscriptions(), groups: library.groups(),
+    return { version: VERSION, build: BUILD, timeZone: machineZone(), settings: settings.get(), fresh: settings.isFresh(), subscriptions: library.subscriptions(), groups: library.groups(),
       blocked: library.blocked(), feed: feed.status(), savedIds: library.saved().map(s => s.id),
       starter: starter.stillSubscribed().length, https: httpsInfo(), damaged: store.damaged, updates: updates.info() };
   }
