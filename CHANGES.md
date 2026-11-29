@@ -8,6 +8,27 @@ How the version numbers work: the last number (0.4.1, 0.4.2) goes up for fixes a
 improvements, which the app installs by itself at night. The middle number (0.5.0) goes up for
 new features, which the app offers and you install when you choose.
 
+## 0.8.0 (November 29, 2026)
+
+- A video preview that you leave playing now grows. When you rest the mouse on a thumbnail, the
+  video plays there as before, and if you let it keep playing for 30 seconds, it grows from its
+  spot to theater size in front of the page, which is blurred and darkened behind it. Click the
+  video to pause it, press F or use the button below it for full screen, and press Esc, click
+  Close or click outside the video to close it. When the video ends, it shrinks back into its
+  thumbnail. A video that has grown counts as watched. Settings → Player has a switch for this
+  and a choice of 15, 30 or 45 seconds or 1 minute before the preview grows.
+- On the Channels page, unsubscribing no longer makes cards disappear. The card stays where it is,
+  dimmed, and its button turns into Subscribe, which takes the change back. The cards go away when
+  you leave or reload the page, search, or pick another group.
+- Ticked channels stay ticked after you change their group or level or unsubscribe from them, so
+  you can make several changes in a row. Only a change to more than 20 channels at once asks first.
+  Clear selection appears as soon as one channel is ticked, and the Esc key also clears the ticks;
+  clicking elsewhere on the page never does.
+- The Subscribe and Unsubscribe buttons on the Channels page keep the same width whichever word
+  they show.
+- The note at the top of the page after an update shows each change in whole sentences instead of
+  cutting long ones off, and on the Settings page it is as wide as the settings below it.
+
 ## 0.7.0 (November 28, 2026)
 
 - The app keeps every channel video it has been given, so it never asks YouTube for the same

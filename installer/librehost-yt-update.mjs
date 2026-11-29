@@ -55,7 +55,8 @@ export function pick(installed, tagNames) {
 }
 
 // The release notes for every version after `from`, up to and including `to`, from a
-// release's CHANGES.md ("## 0.4.1 (…)" headings, "- " items). At most 12 short lines.
+// release's CHANGES.md ("## 0.4.1 (…)" headings, "- " items). At most 12 items, kept whole up to
+// 1,000 characters; the app shortens them to whole sentences for its note (owner, Nov 29, 2026).
 export function notesBetween(md, from, to) {
   const out = [];
   let take = false;
@@ -63,8 +64,8 @@ export function notesBetween(md, from, to) {
     const head = /^##\s+v?(\d+\.\d+\.\d+)\b/.exec(line);
     if (head) { take = compare(head[1], from) > 0 && compare(head[1], to) <= 0; continue; }
     const item = /^\s*[-*]\s+(.+)/.exec(line);
-    if (take && item) out.push(item[1].trim().replace(/\s+/g, ' ').slice(0, 300));
-    else if (take && out.length && /^\s{2,}\S/.test(line)) out[out.length - 1] = `${out[out.length - 1]} ${line.trim()}`.slice(0, 300);
+    if (take && item) out.push(item[1].trim().replace(/\s+/g, ' ').slice(0, 1000));
+    else if (take && out.length && /^\s{2,}\S/.test(line)) out[out.length - 1] = `${out[out.length - 1]} ${line.trim()}`.slice(0, 1000);
   }
   return out.slice(0, 12);
 }

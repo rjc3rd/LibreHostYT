@@ -29,3 +29,13 @@ test('only known keys, right types, sane ranges', () => {
   assert.equal(settings.update({ region: 'DE' }).region, 'DE');
   assert.equal(settings.isFresh(), false);
 });
+
+test('growing preview: on by default after 30 seconds, kept between 15 and 60 (owner, Nov 29)', () => {
+  const d = settings.DEFAULTS;
+  assert.equal(d.hoverGrow, true);
+  assert.equal(d.hoverGrowAfter, 30);
+  assert.equal(settings.update({ hoverGrowAfter: 5 }).hoverGrowAfter, 15);
+  assert.equal(settings.update({ hoverGrowAfter: 600 }).hoverGrowAfter, 60);
+  assert.equal(settings.update({ hoverGrowAfter: 45 }).hoverGrowAfter, 45);
+  assert.equal(settings.update({ hoverGrow: 0 }).hoverGrow, false);
+});

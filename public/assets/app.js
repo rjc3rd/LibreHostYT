@@ -419,6 +419,9 @@ function setSubBtn(btn, c) {
 // A button whose word changes (Subscribe/Subscribed, Block/Unblock, Save/Saved) keeps the width
 // of its longest wording, so the buttons beside it never move (owner, Nov 28, 2026). Each variant
 // is drawn once, measured, and the button goes back to how it was.
+// The same for the many Subscribe/Unsubscribe buttons on the Channels page (owner, Nov 29), done
+// without measuring: the other word sits invisibly in the same spot and sets the width.
+const swapWords = (word, other) => [h('span', {}, word), h('span', { class: 'swap-other', 'aria-hidden': 'true' }, other)];
 function lockWidth(btn, variants, tries = 0) {
   // A short timer, not requestAnimationFrame: browsers pause animation frames in background tabs.
   setTimeout(() => {
@@ -884,7 +887,7 @@ function card(v, { feed = false, list = '' } = {}) {
 const PREVIEW_DELAY = 400; // ms the mouse must rest first, so sweeping across the grid loads nothing
 const HIDE_YT_OVERLAY = 3; // s of hidden playback while YouTube's start overlay fades
 const canHover = matchMedia('(hover: hover) and (pointer: fine)');
-const pv = { card: null, timer: null, player: null, layer: null, tick: null };
+const pv = { card: null, timer: null, player: null, layer: null, tick: null, grown: false, growTimer: null, unGrow: null };
 
 function previewable(c) {
   const v = c?._video;
@@ -893,11 +896,32 @@ function previewable(c) {
 }
 
 function stopPreview() {
-  clearTimeout(pv.timer); clearInterval(pv.tick);
+  clearTimeout(pv.timer); clearInterval(pv.tick); clearTimeout(pv.growTimer);
+  const unGrow = pv.unGrow;
+  try { unGrow?.(); } catch { /* the grown view's own cleanup; never blocks stopping */ }
   try { pv.player?.destroy(); } catch { /* already gone */ }
   pv.layer?.remove();
   pv.card?.classList.remove('previewing');
-  Object.assign(pv, { card: null, timer: null, player: null, layer: null, tick: null });
+  Object.assign(pv, { card: null, timer: null, player: null, layer: null, tick: null, grown: false, growTimer: null, unGrow: null });
+}
+
+// The growing preview (owner, Nov 29, 2026, after YouTube's TV app): a preview that keeps playing
+// for the chosen time (Settings, 30 s at first) grows from its thumbnail toward the middle of the
+// window, to about theater size, in front of the page, which is blurred and darkened. From then on
+// it is no longer a hover preview: the mouse can go anywhere, other windows and screens don't stop
+// it, and it counts as watched. Clicking the video pauses it, F or the button goes full screen, and
+// Esc, Close or a click outside the video closes it. The sound and captions stay as they were.
+// When the video ends it shrinks back into its thumbnail. The same player grows (moving YouTube's
+// frame elsewhere in the page would reload it), so it is fixed in place over the page instead.
+const GROW_UNDER = 56;  // px under the grown video for its title and buttons
+const GROW_MARGIN = 24; // px kept free around it
+function growTarget() {
+  const aw = Math.max(160, innerWidth - 2 * GROW_MARGIN), ah = Math.max(90, innerHeight - 2 * GROW_MARGIN - GROW_UNDER);
+  const w = Math.min(aw, ah * 16 / 9), hgt = w * 9 / 16;
+  return { left: (innerWidth - w) / 2, top: Math.max(GROW_MARGIN, (innerHeight - hgt - GROW_UNDER) / 2), width: w, height: hgt };
+}
+function placeLayer(layer, r) {
+  for (const k of ['left', 'top', 'width', 'height']) layer.style[k] = `${Math.round(r[k] * 10) / 10}px`;
 }
 
 async function startPreview(c) {
@@ -909,7 +933,13 @@ async function startPreview(c) {
   const fill = h('i');
   const bar = h('span', { class: 'pv-bar', title: 'Jump to here' }, fill);
   const left = h('span', { class: 'pv-time' });
-  const layer = h('div', { class: 'pv-layer' }, h('div', { class: 'pv-frame' }, host), h('div', { class: 'pv-tools' }, ccBtn, soundBtn), left, bar);
+  // Only used once grown: a cover that takes clicks (pause) instead of the link, and the row
+  // under the video.
+  const catcher = h('div', { class: 'pv-catch' });
+  const fsBtn = h('button', { class: 'pv-btn', type: 'button' });
+  const closeBtn = h('button', { class: 'pv-close', type: 'button', title: 'Close (Esc)' }, icon('x'), 'Close');
+  const under = h('div', { class: 'pv-under' }, h('span', { class: 'pv-title' }, title(v.title)), fsBtn, closeBtn);
+  const layer = h('div', { class: 'pv-layer' }, h('div', { class: 'pv-frame' }, host), catcher, h('div', { class: 'pv-tools' }, ccBtn, soundBtn), left, bar, under);
   thumb.append(layer);
   Object.assign(pv, { layer });
   c.classList.add('previewing');
@@ -951,6 +981,114 @@ async function startPreview(c) {
   });
   drawSound(); drawCc();
 
+  // ----- growing -----
+  const isFs = () => document.fullscreenElement === layer;
+  const drawFs = () => {
+    fsBtn.replaceChildren(icon(isFs() ? 'fullscreenExit' : 'fullscreen'));
+    fsBtn.title = isFs() ? 'Exit full screen (f)' : 'Full screen (f)';
+    fsBtn.setAttribute('aria-label', isFs() ? 'Exit full screen' : 'Full screen');
+  };
+  const toggleFs = () => { if (isFs()) document.exitFullscreen().catch(() => {}); else layer.requestFullscreen?.().catch(() => {}); };
+  const togglePlay = () => {
+    const pl = p(); if (!pl?.getPlayerState) return;
+    if (pl.getPlayerState() === YT.PlayerState.PLAYING) pl.pauseVideo(); else pl.playVideo();
+  };
+  // Once grown it is really being watched: saved like the watch page does, every few seconds.
+  let lastSent = -1;
+  const send = (finished = false, beacon = false) => {
+    const pl = p(); if (!pl?.getCurrentTime) return;
+    const t = Math.floor(pl.getCurrentTime() || 0);
+    if (!finished && Math.abs(t - lastSent) < 3) return;
+    lastSent = t;
+    const len = v.lengthSeconds || Math.floor(pl.getDuration?.() || 0);
+    const body = { id: v.id, t, finished, title: v.title, channelId: v.channelId, channelName: v.channelName, lengthSeconds: len };
+    if (S.settings.rememberHistory) { v.lengthSeconds = len; v.progress = finished ? len : t; v.watched = true; }
+    if (beacon) navigator.sendBeacon('/api/progress', new Blob([JSON.stringify(body)], { type: 'application/json' }));
+    else api('/progress', body).catch(() => {});
+  };
+  let dim = null, saveTimer = null, idleTimer = null, closing = false;
+  const onResize = () => { if (!isFs() && !closing) placeLayer(layer, growTarget()); };
+  const onWheel = e => e.preventDefault();
+  const onPageHide = () => send(false, true);
+  const onKey = e => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeGrown(); }
+    else if (e.key === 'f' || e.key === 'F') { e.preventDefault(); e.stopPropagation(); toggleFs(); }
+    else if (e.key === ' ' || e.key === 'k') { e.preventDefault(); e.stopPropagation(); togglePlay(); }
+    // The page behind is out of use while the video is grown: it doesn't scroll.
+    else if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(e.key)) e.preventDefault();
+  };
+  // In full screen the row under the video sits over its bottom edge and fades when the mouse rests.
+  const onMove = () => {
+    layer.classList.remove('idle'); clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => { if (isFs()) layer.classList.add('idle'); }, 2500);
+  };
+  const markCard = () => {
+    if (!v.watched) return;
+    c.classList.add('watched');
+    const pct = v.progress && v.lengthSeconds ? Math.min(100, (v.progress / v.lengthSeconds) * 100) : 0;
+    let b = thumb.querySelector(':scope > .bar');
+    if (!b && pct > 0) { b = h('span', { class: 'bar' }, h('i')); thumb.append(b); }
+    if (b) b.firstChild.style.width = `${pct}%`;
+  };
+  // Undoes everything growing set up; stopPreview calls it, whatever the way out.
+  const unGrow = () => {
+    send();
+    clearInterval(saveTimer); clearTimeout(idleTimer);
+    if (isFs()) document.exitFullscreen().catch(() => {});
+    window.removeEventListener('resize', onResize);
+    window.removeEventListener('wheel', onWheel, { capture: true });
+    window.removeEventListener('pagehide', onPageHide);
+    document.removeEventListener('keydown', onKey, true);
+    document.removeEventListener('fullscreenchange', drawFs);
+    const d = dim; dim = null;
+    if (d) { d.classList.remove('on'); setTimeout(() => d.remove(), 300); }
+    markCard();
+  };
+  const closeGrown = (finished = false) => {
+    if (closing || pv.card !== c) return;
+    closing = true;
+    if (finished) send(true);
+    const back = () => {
+      dim?.classList.remove('on');
+      layer.classList.add('shrinking');
+      placeLayer(layer, thumb.getBoundingClientRect());
+      setTimeout(() => { if (pv.card === c) stopPreview(); }, matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 320);
+    };
+    if (isFs()) document.exitFullscreen().then(() => setTimeout(back, 50), back); else back();
+  };
+  const grow = () => {
+    if (pv.card !== c || pv.grown || !S.settings.hoverGrow || !layer.classList.contains('playing')) return;
+    closeMenu();
+    pv.grown = true; pv.unGrow = unGrow;
+    placeLayer(layer, thumb.getBoundingClientRect());
+    layer.classList.add('grown');
+    dim = h('div', { class: 'pv-dim' });
+    dim.addEventListener('click', e => { e.preventDefault(); closeGrown(); });
+    document.body.append(dim);
+    layer.getBoundingClientRect(); // starts the move from the thumbnail's own spot
+    dim.classList.add('on');
+    placeLayer(layer, growTarget());
+    window.addEventListener('resize', onResize);
+    window.addEventListener('wheel', onWheel, { passive: false, capture: true });
+    window.addEventListener('pagehide', onPageHide);
+    document.addEventListener('keydown', onKey, true);
+    document.addEventListener('fullscreenchange', drawFs);
+    layer.addEventListener('mousemove', onMove);
+    drawFs();
+    send();
+    saveTimer = setInterval(send, 10000);
+  };
+  // While grown, no click inside it opens the link it sits in.
+  layer.addEventListener('click', e => {
+    if (!pv.grown || pv.card !== c) return;
+    e.preventDefault(); e.stopPropagation();
+    if (e.target === catcher) togglePlay();
+  });
+  catcher.addEventListener('dblclick', e => { if (pv.grown) { e.preventDefault(); toggleFs(); } });
+  fsBtn.addEventListener('click', own(toggleFs));
+  closeBtn.addEventListener('click', own(() => closeGrown()));
+
   const from = S.settings.resume && v.progress > 5 && v.lengthSeconds && v.progress < v.lengthSeconds - 15 ? Math.floor(v.progress) : 0;
   pv.player = new YT.Player(host, {
     videoId: v.id, host: 'https://www.youtube.com', width: '100%', height: '100%',
@@ -964,7 +1102,10 @@ async function startPreview(c) {
         setCaptions(!!S.settings.previewCaptions);
       },
       onStateChange: e => {
-        if (pv.card !== c || e.data !== YT.PlayerState.PLAYING || pv.tick) return;
+        if (pv.card !== c) return;
+        // The end of the video: a grown one shrinks back into its thumbnail and stops.
+        if (e.data === YT.PlayerState.ENDED && pv.grown) { closeGrown(true); return; }
+        if (e.data !== YT.PlayerState.PLAYING || pv.tick) return;
         // YouTube's embed draws its own title, pause sign and logo over the first ~3 s of
         // playback (again after any jump). The thumbnail stays on top while they fade, so
         // the preview shows from about 3 s in.
@@ -980,6 +1121,8 @@ async function startPreview(c) {
             // videos that start with sound before that.
             if (S.settings.previewSound && navigator.userActivation?.hasBeenActive !== false) { pl.unMute(); pl.setVolume(100); }
             setTimeout(drawSound, 50);
+            // Counted from the moment the preview shows.
+            if (S.settings.hoverGrow) pv.growTimer = setTimeout(grow, (S.settings.hoverGrowAfter || 30) * 1000);
             return;
           }
           fill.style.width = d ? `${(t / d) * 100}%` : '0';
@@ -992,6 +1135,7 @@ async function startPreview(c) {
 }
 
 document.addEventListener('pointerover', e => {
+  if (pv.grown) return; // a grown preview no longer follows the mouse
   const c = e.target.closest?.('.card');
   const onThumb = !!e.target.closest?.('.card .thumb');
   if (c && onThumb && c === pv.card) return;
@@ -1000,11 +1144,15 @@ document.addEventListener('pointerover', e => {
   pv.card = c;
   pv.timer = setTimeout(() => { if (pv.card === c) startPreview(c); }, PREVIEW_DELAY);
 });
-document.documentElement.addEventListener('pointerleave', stopPreview);
-window.addEventListener('blur', stopPreview);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') stopPreview(); });
+// The small preview stops when the mouse leaves the window or the window loses focus (a click on
+// another screen); a grown one keeps playing, as the watch page does.
+const stopSmallPreview = () => { if (!pv.grown) stopPreview(); };
+document.documentElement.addEventListener('pointerleave', stopSmallPreview);
+window.addEventListener('blur', stopSmallPreview);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') stopSmallPreview(); });
 // Clicking a playing preview opens the video where the preview had got to (as youtube.com does).
 document.addEventListener('click', e => {
+  if (pv.grown) return;
   const a = e.target.closest?.('.card.previewing a.thumb');
   const t = a && pv.player?.getCurrentTime ? Math.floor(pv.player.getCurrentTime() || 0) : 0;
   if (t > 2) a.setAttribute('href', `${a.getAttribute('href').replace(/&t=\d+/, '')}&t=${t}`);
@@ -1184,6 +1332,8 @@ async function route() {
   const q = new URLSearchParams(location.search);
   const view = $('#view');
   view.replaceChildren();
+  // Lets the bars above the page match its width (Settings is a narrower column).
+  $('.main').dataset.page = p === '/settings' ? 'settings' : '';
   markRail();
   drawTopbar();
   window.scrollTo(0, 0);
@@ -2037,10 +2187,24 @@ function viewChannels(view) {
   const groupSel = h('select', { class: 'input', 'aria-label': 'Show channels in' });
   const bulk = h('div', { class: 'gbulk', hidden: true });
   view.append(pageHead('users', 'Channels', count), h('div', { class: 'chan-tools' }, filter, on ? groupSel : null), bulk, grid);
+  // Cards stay where they are until you pick another list (owner, Nov 29, 2026): a channel
+  // unsubscribed here keeps its card, dimmed, with a Subscribe button, and a channel moved out of
+  // the group being viewed stays too. Leaving the page, reloading, typing in the filter or picking
+  // another group starts a fresh list. `gone` holds the channels unsubscribed here (with their
+  // groups); `shown` the cards on screen.
+  const gone = new Map();
+  const shown = new Set();
+  const freshList = () => { gone.clear(); shown.clear(); };
+  const isGone = id => gone.has(id) && !subscribed(id);
+  const groupsHere = id => (isGone(id) ? (gone.get(id).groups || []).filter(g => groupById(g)) : groupsOf(id));
   const visible = () => {
     const q = filter.value.trim().toLowerCase();
-    return S.subs.filter(s => (!q || s.name.toLowerCase().includes(q))
-      && (!on || which === 'all' || (which === 'unassigned' ? !groupsOf(s.id).length : groupsOf(s.id).includes(which))));
+    const pool = [...S.subs, ...[...gone.values()].filter(g => !subscribed(g.id))]
+      .sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
+    const list = pool.filter(s => shown.has(s.id) || ((!q || s.name.toLowerCase().includes(q))
+      && (!on || which === 'all' || (which === 'unassigned' ? !groupsHere(s.id).length : groupsHere(s.id).includes(which)))));
+    for (const s of list) shown.add(s.id);
+    return list;
   };
   const drawSel = () => {
     if (!on) return;
@@ -2053,8 +2217,11 @@ function viewChannels(view) {
   // The selection row (owner, Nov 28): Select all / Clear selection, then one action per thing a
   // card has: Group (puts the ticked channels in exactly that group, or none), Level, Unsubscribe.
   const placeAt = btn => { const r = btn.getBoundingClientRect(); return { x: r.left, y: r.bottom + 4, top: r.top }; };
+  // Group and Level act on the ticked channels that are still subscribed; the ticks stay, so
+  // several changes can be made to the same channels in a row.
+  const chosenSubs = () => [...chosen].filter(id => subscribed(id));
   const groupMenu = btn => {
-    const ids = [...chosen];
+    const ids = chosenSubs();
     const apply = async (gid, name) => {
       const before = new Map(ids.map(id => [id, groupsOf(id)]));
       S.subs = (await api('/groups/assign', { channels: ids, mode: 'set', groups: gid ? [gid] : [] })).subscriptions;
@@ -2063,7 +2230,7 @@ function viewChannels(view) {
         for (const [id, g] of before) S.subs = (await api('/groups/assign', { channels: [id], mode: 'set', groups: g })).subscriptions;
         draw();
       } });
-      chosen.clear(); draw();
+      draw();
     };
     const items = S.groups.map(g => ({ icon: 'tag', label: g.name, oneLine: true, run: () => apply(g.id, g.name).catch(err => toast(err.message)) }));
     items.push('-', { icon: 'x', label: 'No group', run: () => apply('', '').catch(err => toast(err.message)) });
@@ -2081,48 +2248,76 @@ function viewChannels(view) {
   };
   const levelMenu = btn => {
     if (!LV) return;
-    const ids = [...chosen];
+    const ids = chosenSubs();
     const set = async key => {
       try {
         const r = await api('/levels/pin', { ids, level: key });
         Object.assign(LV.items, r.items);
         const n = ids.length;
         toast(key ? `${n} channel${n === 1 ? '' : 's'} pinned to ${levelName(key)}` : `${n} channel${n === 1 ? '' : 's'} set back to Automatic`);
-        chosen.clear(); draw();
+        draw();
       } catch (err) { toast(err.message); }
     };
     showMenu([{ icon: 'refresh', label: 'Automatic', run: () => set('') }, '-',
       ...LV.levels.map(l => ({ icon: null, label: `${l.name} · ${EVERY[l.key]}`, run: () => set(l.key) }))], placeAt(btn), btn);
   };
+  // Unsubscribing from the ticked channels asks first only for a big change, more than 20
+  // channels (owner, Nov 29): the cards stay on screen with their ticks, so the same button,
+  // now Subscribe, takes it back.
+  const BIG_CHANGE = 20;
   let confirmUnsub = false;
   const unsubscribeChosen = async () => {
     const chans = S.subs.filter(x => chosen.has(x.id));
     try {
       S.subs = (await api('/unsubscribe-many', { ids: chans.map(x => x.id) })).subscriptions;
-      const n = chans.length;
-      confirmUnsub = false; chosen.clear(); drawRail(); markSubscribed(); draw();
-      toast(`Unsubscribed from ${n} channel${n === 1 ? '' : 's'}`, { label: 'Undo', run: async () => {
-        S.subs = (await api('/subscribe-many', { channels: chans })).subscriptions;
-        drawRail(); markSubscribed(); draw();
-      } });
+      for (const c of chans) gone.set(c.id, { ...c });
+      confirmUnsub = false; drawRail(); markSubscribed(); draw();
     } catch (err) { toast(err.message); }
   };
+  const resubscribeChosen = async () => {
+    const chans = [...chosen].filter(isGone).map(id => gone.get(id));
+    try {
+      S.subs = (await api('/subscribe-many', { channels: chans })).subscriptions;
+      drawRail(); markSubscribed(); draw();
+    } catch (err) { toast(`Could not subscribe again: ${err.message}`); }
+  };
+  const clearChosen = () => { chosen.clear(); confirmUnsub = false; draw(); };
   function drawBulk(list) {
     bulk.hidden = false;
     const none = !chosen.size;
+    const subsOn = chosenSubs().length;
+    // Every ticked channel is unsubscribed already: the button offers to take that back.
+    const allGone = !none && !subsOn;
     const allOn = list.length > 0 && list.every(x => chosen.has(x.id));
-    const groupBtn = on ? h('button', { class: 'btn', disabled: none, onclick: e => { e.stopPropagation(); groupMenu(groupBtn); } }, icon('tag'), 'Group', icon('chevronDown')) : null;
-    const levelBtn = h('button', { class: 'btn', disabled: none || !LV, onclick: e => { e.stopPropagation(); levelMenu(levelBtn); } }, icon('clock'), 'Level', icon('chevronDown'));
-    const unsubBtn = h('button', { class: 'btn', disabled: none, onclick: () => { confirmUnsub = true; drawBulk(list); } }, 'Unsubscribe');
+    const groupBtn = on ? h('button', { class: 'btn', disabled: !subsOn, onclick: e => { e.stopPropagation(); groupMenu(groupBtn); } }, icon('tag'), 'Group', icon('chevronDown')) : null;
+    const levelBtn = h('button', { class: 'btn', disabled: !subsOn || !LV, onclick: e => { e.stopPropagation(); levelMenu(levelBtn); } }, icon('clock'), 'Level', icon('chevronDown'));
+    const unsubBtn = allGone
+      ? h('button', { class: 'btn primary swap', onclick: resubscribeChosen }, ...swapWords('Subscribe', 'Unsubscribe'))
+      : h('button', { class: 'btn swap', disabled: none, onclick: () => {
+        if (subsOn > BIG_CHANGE) { confirmUnsub = true; drawBulk(list); } else unsubscribeChosen();
+      } }, ...swapWords('Unsubscribe', 'Subscribe'));
     put(bulk,
       h('span', { class: 'meta' }, none ? 'Tick channels to change several at once' : `${chosen.size} selected`),
-      h('button', { class: 'btn quiet', onclick: () => { if (allOn) list.forEach(x => chosen.delete(x.id)); else list.forEach(x => chosen.add(x.id)); confirmUnsub = false; draw(); } }, allOn ? 'Clear selection' : 'Select all'),
+      // Clear selection shows as soon as one channel is ticked (owner, Nov 29). The row is lined up
+      // on the right, so it sits after Select all: when Select all goes away, Clear selection and
+      // the buttons after it stay where they are. Esc does the same.
+      allOn ? null : h('button', { class: 'btn quiet', onclick: () => { list.forEach(x => chosen.add(x.id)); confirmUnsub = false; draw(); } }, 'Select all'),
+      !none ? h('button', { class: 'btn quiet', title: 'Clear selection (Esc)', onclick: clearChosen }, 'Clear selection') : null,
       groupBtn, levelBtn, unsubBtn,
-      confirmUnsub && !none ? h('div', { class: 'confirm' },
-        h('span', {}, `Unsubscribe from ${chosen.size} channel${chosen.size === 1 ? '' : 's'}? Their videos are kept for 30 days, so subscribing again brings them back.`),
-        h('button', { class: 'btn danger', onclick: unsubscribeChosen }, 'Unsubscribe'),
+      confirmUnsub && subsOn ? h('div', { class: 'confirm' },
+        h('span', {}, `Unsubscribe from ${subsOn} channels? That is a big change. The cards stay on this page until you leave it, so you can still subscribe again, and their videos are kept for 30 days.`),
+        h('button', { class: 'btn danger', onclick: unsubscribeChosen }, `Unsubscribe from ${subsOn}`),
         h('button', { class: 'btn quiet', onclick: () => { confirmUnsub = false; drawBulk(list); } }, 'Cancel')) : null);
   }
+  // Esc clears the ticks (a stray click never does). An open menu, the confirm box or a text
+  // field takes Esc first.
+  const onEsc = e => {
+    if (e.key !== 'Escape' || openMenu || !chosen.size || e.target.closest?.('input, textarea, select')) return;
+    if (confirmUnsub) { confirmUnsub = false; drawBulk(visible()); return; }
+    clearChosen();
+  };
+  document.addEventListener('keydown', onEsc, true);
+  onLeave(() => document.removeEventListener('keydown', onEsc, true));
 
   // How busy each channel is, which decides how often the VM checks it (0.7.0, owner Nov 28).
   // Always shows the real level; "Automatic" (the app's choice, which follows the channel) or
@@ -2155,26 +2350,50 @@ function viewChannels(view) {
   function draw() {
     drawSel();
     const list = visible();
-    for (const id of [...chosen]) if (!S.subs.some(s => s.id === id)) chosen.delete(id);
-    count.textContent = `${list.length} of ${S.subs.length} channels`;
+    for (const id of [...chosen]) if (!subscribed(id) && !isGone(id)) chosen.delete(id);
+    count.textContent = `${list.filter(s => subscribed(s.id)).length} of ${S.subs.length} channels`;
     drawBulk(list);
     grid.replaceChildren(...list.map(s => {
-      const btn = h('button', { class: 'btn subscribed' }, 'Unsubscribe');
-      btn.addEventListener('click', async () => { await toggleSubscribe({ id: s.id, name: s.name, avatar: s.avatar }); draw(); });
+      const out = isGone(s.id);
+      // One card needs no confirm: its button turns into Subscribe, which takes it back.
+      const btn = out
+        ? h('button', { class: 'btn primary swap' }, ...swapWords('Subscribe', 'Unsubscribe'))
+        : h('button', { class: 'btn subscribed swap' }, ...swapWords('Unsubscribe', 'Subscribe'));
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          if (out) S.subs = (await api('/subscribe', { id: s.id, name: s.name, avatar: s.avatar, groups: gone.get(s.id).groups || [] })).subscriptions;
+          else { S.subs = (await api('/unsubscribe', { id: s.id })).subscriptions; gone.set(s.id, { ...s }); }
+          drawRail(); markSubscribed();
+          document.dispatchEvent(new CustomEvent('subs-changed', { detail: s.id }));
+        } catch (err) { toast(out ? `Could not subscribe again: ${err.message}` : err.message); }
+        draw();
+      });
       const tick = h('button', { class: 'tick', role: 'checkbox', 'aria-checked': String(chosen.has(s.id)), 'aria-label': `Select ${s.name}`,
-        onclick: () => { if (chosen.has(s.id)) chosen.delete(s.id); else chosen.add(s.id); draw(); } }, chosen.has(s.id) ? icon('check') : null);
-      return h('div', { class: `chan-tile${chosen.has(s.id) ? ' chosen' : ''}` }, tick,
+        onclick: () => { if (chosen.has(s.id)) chosen.delete(s.id); else chosen.add(s.id); confirmUnsub = false; draw(); } }, chosen.has(s.id) ? icon('check') : null);
+      // An unsubscribed card keeps its group and level in view, greyed and fixed, so nothing moves.
+      const names = out ? groupsHere(s.id).map(g => groupById(g).name) : [];
+      const tag = !on ? null : out
+        ? h('span', { class: `gtag${names.length ? '' : ' none'}`, 'aria-disabled': 'true' }, h('span', { class: 'gname' }, names[0] || 'Unassigned'), names.length > 1 ? h('span', { class: 'gmore' }, `+${names.length - 1}`) : null)
+        : groupTag(s.id, s.name);
+      let lvl = levelLine(s);
+      if (out && lvl) { lvl.disabled = true; lvl.removeAttribute('title'); }
+      return h('div', { class: `chan-tile${chosen.has(s.id) ? ' chosen' : ''}${out ? ' gone' : ''}` }, tick,
         h('a', { class: 'pic', href: `/channel/${s.id}`, 'data-link': true, 'aria-label': s.name }, img(s.avatar)),
         h('a', { class: 'n', href: `/channel/${s.id}`, 'data-link': true }, s.name),
-        on ? groupTag(s.id, s.name) : null, levelLine(s), btn);
+        tag, lvl, btn);
     }));
   }
-  filter.addEventListener('input', draw);
-  groupSel.addEventListener('change', () => { which = groupSel.value; draw(); });
+  filter.addEventListener('input', () => { freshList(); draw(); });
+  groupSel.addEventListener('change', () => { which = groupSel.value; freshList(); draw(); });
   // Another tab changed subscriptions, groups or levels: redraw the cards (and reload the levels).
   const onSynced = e => {
-    for (const id of [...chosen]) if (!S.subs.some(x => x.id === id)) chosen.delete(id);
-    if (e.detail?.what?.some(w => w === 'levels' || w === 'subs')) api('/levels').then(r => { LV = r; draw(); }).catch(() => {});
+    for (const id of [...chosen]) if (!subscribed(id) && !isGone(id)) chosen.delete(id);
+    // The levels list only has subscribed channels; unsubscribed cards keep the level they showed.
+    if (e.detail?.what?.some(w => w === 'levels' || w === 'subs')) api('/levels').then(r => {
+      const keep = LV ? Object.fromEntries([...gone.keys()].filter(isGone).filter(id => LV.items[id]).map(id => [id, LV.items[id]])) : {};
+      LV = { ...r, items: { ...keep, ...r.items } }; draw();
+    }).catch(() => {});
     draw();
   };
   document.addEventListener('tabs-synced', onSynced);
@@ -2297,6 +2516,16 @@ function viewSettings(view) {
     sel.addEventListener('change', () => saveSetting({ [key]: isNaN(Number(sel.value)) ? sel.value : Number(sel.value) }));
     return h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, label), desc ? h('div', { class: 'd' }, desc) : null), sel);
   };
+  // The growing preview (owner, Nov 29): only means something while hover play is on.
+  const growRow = sw('hoverGrow', 'Let the preview grow', 'When a preview keeps playing, it grows to theater size in front of the page, which is blurred behind it, and it counts as watched. Click the video to pause it, press F for full screen, and press Esc or click outside the video to close it.');
+  const growAfterRow = select('hoverGrowAfter', 'Grow after', [[15, '15 seconds'], [30, '30 seconds'], [45, '45 seconds'], [60, '1 minute']]);
+  const growRows = on => {
+    for (const r of [growRow, growAfterRow]) {
+      r.classList.toggle('dim', !on);
+      r.querySelectorAll('button, select').forEach(x => { x.disabled = !on; });
+    }
+  };
+  growRows(!!s().hoverPreview);
   // Region: which country's YouTube the VM asks for Home, search and suggestions.
   // Names come from the browser in its own language; sorted by name.
   const regionRow = () => {
@@ -2550,7 +2779,8 @@ function viewSettings(view) {
     section('Player', null,
       sw('theater', 'Theater mode', 'Makes the player as wide as the page, with Up Next below it.'),
       sw('autoplay', 'Start playing when a video opens'),
-      sw('hoverPreview', 'Play videos on hover', 'When you rest the mouse on a thumbnail, the video plays there without sound, and clicking it opens the video at the point the preview reached. YouTube calls this inline playback. It does not work with Data saver on or on touch screens.'),
+      sw('hoverPreview', 'Play videos on hover', 'When you rest the mouse on a thumbnail, the video plays there without sound, and clicking it opens the video at the point the preview reached. YouTube calls this inline playback. It does not work with Data saver on or on touch screens.', on => growRows(on)),
+      growRow, growAfterRow,
       sw('autoplayNext', 'Play the next video when one ends', 'The app plays the first video in Up Next that you have not watched yet.')),
     section('Search', null,
       sw('searchSuggestions', 'Search suggestions', 'Shows YouTube’s suggested searches as you type. To get them, your VM sends what you type to YouTube.'),

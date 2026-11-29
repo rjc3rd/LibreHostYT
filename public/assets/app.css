@@ -502,7 +502,7 @@ input.input:focus, select.input:focus { border-color: var(--accent); outline: no
 
 /* ---------- color theme picker ---------- */
 .row.col { flex-direction: column; align-items: stretch; gap: 12px; }
-.row.dim > .l, .row.dim .switch { opacity: .5; }
+.row.dim > .l, .row.dim .switch, .row.dim > select { opacity: .5; }
 .switch:disabled { cursor: default; }
 .palettes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .palette { min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); text-align: left; }
@@ -596,6 +596,8 @@ input.input:focus, select.input:focus { border-color: var(--accent); outline: no
 .why-details summary { cursor: pointer; color: var(--muted); padding: 4px 0; }
 .why-details .why { padding-left: 0; }
 @media (max-width: 700px) { .http-bar, .https-note { margin: 8px 12px 0; } .why { padding-left: 0; } }
+/* On Settings the bars line up with the settings column, so their buttons sit next to the text (owner, Nov 29). */
+.main[data-page="settings"] > :is(.https-note, .http-bar) { max-width: 860px; margin-left: clamp(16px, 3vw, 40px); margin-right: clamp(16px, 3vw, 40px); }
 .boot { color: var(--muted); padding: 40px 24px; max-width: 40em; }
 
 /* Hover preview ("Inline playback"): the embed fills the thumbnail; the mouse never
@@ -618,6 +620,35 @@ input.input:focus, select.input:focus { border-color: var(--accent); outline: no
 .pv-bar > i { display: block; width: 0; height: 100%; background: var(--progress); }
 .card.previewing .thumb img { transform: none; }
 .card.previewing .thumb::after { display: none; }
+/* The growing preview (Nov 29): fixed over the page, which is blurred and darkened behind it.
+   It moves from the thumbnail's spot toward the middle of the window. */
+.pv-catch, .pv-under { display: none; }
+.pv-layer.grown { position: fixed; right: auto; bottom: auto; z-index: 66; border-radius: 14px; overflow: visible; box-shadow: 0 24px 80px rgb(0 0 0 / .55);
+  transition: left .35s ease, top .35s ease, width .35s ease, height .35s ease, opacity .2s ease; }
+.pv-layer.grown .pv-frame { border-radius: 14px; overflow: hidden; }
+.pv-layer.grown .pv-bar { border-radius: 0 0 14px 14px; overflow: hidden; }
+.pv-layer.grown .pv-catch { display: block; position: absolute; inset: 0; cursor: pointer; }
+.pv-layer.grown .pv-tools { top: 10px; right: 10px; z-index: 1; }
+.pv-layer.grown .pv-time { right: 10px; bottom: 12px; }
+.pv-layer.grown:not(.shrinking) .pv-under { display: flex; }
+.pv-under { position: absolute; top: 100%; left: 0; right: 0; height: 56px; align-items: center; gap: 10px; padding-top: 10px; color: #fff; }
+.pv-title { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 3px rgb(0 0 0 / .5); }
+.pv-under .pv-btn { width: 38px; height: 38px; background: rgb(255 255 255 / .14); }
+.pv-under .pv-btn:hover { background: rgb(255 255 255 / .26); }
+.pv-close { display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 16px 0 12px; border: 0; border-radius: 999px; background: rgb(255 255 255 / .14); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+.pv-close:hover { background: rgb(255 255 255 / .26); }
+.pv-close svg { width: 18px; height: 18px; }
+.pv-dim { position: fixed; inset: 0; z-index: 65; background: rgb(0 0 0 / .6); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); opacity: 0; transition: opacity .3s ease; }
+.pv-dim.on { opacity: 1; }
+/* Full screen: the row sits over the video's bottom edge and fades while the mouse rests. */
+.pv-layer.grown:fullscreen { border-radius: 0; }
+.pv-layer.grown:fullscreen .pv-frame { border-radius: 0; }
+.pv-layer.grown:fullscreen .pv-under { top: auto; bottom: 10px; padding: 0 16px; transition: opacity .3s ease; }
+.pv-layer.grown:fullscreen .pv-bar { bottom: 66px; border-radius: 0; }
+.pv-layer.grown:fullscreen .pv-time { bottom: 78px; }
+.pv-layer.grown:fullscreen.idle :is(.pv-under, .pv-tools, .pv-time, .pv-bar) { opacity: 0; transition: opacity .3s ease; }
+.pv-layer.grown:fullscreen.idle .pv-catch { cursor: none; }
+@media (prefers-reduced-motion: reduce) { .pv-layer.grown, .pv-dim { transition: none; } }
 
 /* Thumbnail size (Settings → Appearance): the smallest a card may get; the grid still fits as
    many as it can and stretches them, so the number across follows the window. */
@@ -663,6 +694,15 @@ button.gchip svg { width: 16px; height: 16px; }
 .gtag svg { flex: none; width: 14px; height: 14px; }
 .gtag.none { border: 1px dashed color-mix(in srgb, var(--accent) 70%, var(--border)); color: var(--accent); background: none; }
 .chan-tile .gtag { max-width: 92%; }
+/* A button that switches between two words (Subscribe/Unsubscribe) is as wide as the longer one. */
+.btn.swap { display: inline-grid; justify-items: center; }
+.btn.swap > span { grid-area: 1 / 1; }
+.btn.swap > .swap-other { visibility: hidden; }
+/* A channel unsubscribed on this page keeps its card until the list is fresh (Nov 29): dimmed,
+   with its group and level fixed and the Subscribe button at full strength. */
+.chan-tile.gone a.pic, .chan-tile.gone .n, .chan-tile.gone .gtag, .chan-tile.gone .lvl { opacity: .5; }
+.chan-tile.gone .gtag, .chan-tile.gone .gtag:hover, .chan-tile.gone button.lvl:hover { cursor: default; color: var(--muted); border-color: transparent; }
+.chan-tile.gone .gtag { border-color: var(--border); }
 
 /* The checkbox list behind a tag. */
 .gmenu { width: 260px; min-width: 0; max-height: min(70vh, 460px); overflow-y: auto; }

@@ -31,6 +31,8 @@ export const DEFAULTS = {
   autoplay: true,
   autoplayNext: false,
   hoverPreview: true,         // youtube.com's "Inline playback": a thumbnail plays muted under the mouse
+  hoverGrow: true,            // a preview that keeps playing grows to theater size over the blurred page (owner, Nov 29)
+  hoverGrowAfter: 30,         // seconds of preview before it grows: 15, 30, 45 or 60
   previewSound: false,        // remembered from the preview's own sound button
   previewCaptions: false,     // remembered from the preview's own captions button
   dataSaver: false,           // for mobile data: no theater, small thumbnails, no auto next
@@ -67,7 +69,7 @@ export const DEFAULTS = {
 };
 
 const LIMITS = {
-  perChannel: [1, 25], maxAgeDays: [0, 365], groupsUnassignedAt: [-1, 100],
+  perChannel: [1, 25], maxAgeDays: [0, 365], groupsUnassignedAt: [-1, 100], hoverGrowAfter: [15, 60],
 };
 const CHOICES = {
   theme: ['system', 'dark', 'light'], palette: ['libre', 'violet', 'ocean', 'forest', 'ember'], landing: ['subscriptions', 'home'], viewType: ['grid', 'list'], cardSize: ['smaller', 'default', 'bigger', 'biggest'],

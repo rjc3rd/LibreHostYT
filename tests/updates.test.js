@@ -96,3 +96,23 @@ test('settings: the switch is on by default; seen versions take only version num
   assert.equal(settings.update({ updateSeen: '<b>' }).updateSeen, '0.4.1');
   assert.equal(settings.update({ updateOfferSeen: '0.5.0' }).updateOfferSeen, '0.5.0');
 });
+
+test('update notes end at whole sentences, never mid-word (owner, Nov 29, 2026)', () => {
+  // As 0.5.1's updater stored it: cut at 300 characters, in the middle of "the".
+  const cutByOldUpdater = "The app keeps every channel video it has been given, so it never asks YouTube for the same videos twice. A channel's page opens from what the app already has, and More videos continues from where it left off, even days later. Channels you don't follow are kept for 30 days after you last looked at th";
+  assert.equal(updates.brief(cutByOldUpdater), "The app keeps every channel video it has been given, so it never asks YouTube for the same videos twice. A channel's page opens from what the app already has, and More videos continues from where it left off, even days later.");
+  // Short notes stay as they are; version numbers and "a.m." don't end a sentence.
+  assert.equal(updates.brief('Small updates (for example, 0.4.1 to 0.4.2) install at 3 a.m. by themselves.'), 'Small updates (for example, 0.4.1 to 0.4.2) install at 3 a.m. by themselves.');
+  // One sentence that is too long by itself ends at a word with "…".
+  const long = `${'word '.repeat(80)}end.`;
+  const b = updates.brief(long);
+  assert.ok(b.endsWith('word…') && b.length <= 261, b);
+  // Text without a full stop, cut short, also ends at a word.
+  assert.equal(updates.brief('Faster pages and fewer requests to YouTube, with the sma', 40), 'Faster pages and fewer requests to…');
+  assert.equal(updates.brief('No full stop but short'), 'No full stop but short');
+  assert.equal(updates.brief(''), '');
+  assert.equal(updates.brief(42), '');
+  // The updater keeps whole items now (up to 1,000 characters), so the app has whole sentences to choose from.
+  const md = `## 0.7.1 (Nov 29, 2026)\n\n- ${'A long note that goes on. '.repeat(20).trim()}\n`;
+  assert.equal(up.notesBetween(md, '0.7.0', '0.7.1')[0].length, 'A long note that goes on. '.repeat(20).trim().length);
+});

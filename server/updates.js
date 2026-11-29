@@ -16,6 +16,28 @@ const REQUEST = () => path.join(store.DATA_DIR, 'update-request');
 const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/;
 const text = (v, max) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max) : '');
 
+// One release note, short enough for the note at the top of the page: whole sentences up to
+// about `max` characters (What changed has the rest). A first sentence that is too long by
+// itself, or text cut mid-word by an older updater (which kept only 300 characters), ends at
+// a word with "…", never in the middle of a word (owner, Nov 29, 2026).
+export function brief(v, max = 260) {
+  const t = text(v, 4000).replace(/\s+/g, ' ');
+  if (!t) return '';
+  const parts = t.split(/(?<=[.!?][)"”’]?)\s+(?=[A-Z0-9"“‘(`])/);
+  const whole = p => /[.!?][)"”’]?$/.test(p);
+  let out = '';
+  for (const p of parts) {
+    if (!whole(p) || (out && out.length + 1 + p.length > max)) break;
+    if (!out && p.length > max) break;
+    out = out ? `${out} ${p}` : p;
+  }
+  if (out) return out;
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max + 1);
+  const at = cut.lastIndexOf(' ', max);
+  return `${(at > max / 2 ? cut.slice(0, at) : cut.slice(0, max)).replace(/[\s,;:–—-]+$/, '')}…`;
+}
+
 function managed() {
   let m;
   try { m = JSON.parse(fs.readFileSync(MANAGED, 'utf8')); } catch (err) { return err.code === 'ENOENT' ? null : { label: 'Managed', color: '', note: '', icon: false }; }
@@ -41,7 +63,7 @@ function status() {
     installed: ver(s.installed),
     available: s.available && ver(s.available.version) ? { version: s.available.version, small: !!s.available.small, url: url(s.available.url) } : null,
     last: s.last && ver(s.last.to) ? { from: ver(s.last.from), to: s.last.to, at: when(s.last.at), small: !!s.last.small, asked: s.last.how === 'asked', url: url(s.last.url),
-      notes: Array.isArray(s.last.notes) ? s.last.notes.map(n => text(n, 300)).filter(Boolean).slice(0, 12) : [] } : null,
+      notes: Array.isArray(s.last.notes) ? s.last.notes.map(n => brief(n)).filter(Boolean).slice(0, 12) : [] } : null,
     failed: s.failed && ver(s.failed.version) ? { version: s.failed.version, at: when(s.failed.at), message: text(s.failed.message, 300) } : null,
   };
 }

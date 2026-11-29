@@ -34,6 +34,10 @@ project. LibreHost YT is unofficial and not affiliated with YouTube or Google.
   hide Shorts, live streams, premieres and watched videos (or show them dimmed
   with a progress bar), resume where you stopped, block channels and title
   words, and a switch for nearly every detail on the page.
+- **Previews that grow.** Rest the mouse on a thumbnail, and the video starts playing right
+  there. If you leave it playing, it grows after 30 seconds to theater size in front of the page,
+  which is blurred behind it, and you can pause it, make it full screen or close it with Esc.
+  You can turn this off or choose a different wait in Settings.
 - **Groups (optional):** sort your channels into groups such as camping, garage or
   news, and pick which ones Subscriptions shows. A channel can be in several
   groups; tick boxes to see several at once. Drag the groups into the order you
@@ -156,8 +160,8 @@ ssh you@<VM's IP>
 Then download LibreHost YT, unpack it and run the installer, all on the machine:
 
 ```
-wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v0.7.0.tar.gz
-tar -xzf v0.7.0.tar.gz && cd LibreHostYT-0.7.0
+wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v0.8.0.tar.gz
+tar -xzf v0.8.0.tar.gz && cd LibreHostYT-0.8.0
 sudo bash install.sh
 ```
 
