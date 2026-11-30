@@ -9,8 +9,9 @@
 //     when the "Install small updates automatically" switch in Settings is on;
 //   - only reports a bigger version (0.5.0); that one installs when someone presses
 //     Install in Settings;
-//   - installs by running the new release's own install.sh, and goes back to the version
-//     that worked when the new one doesn't start;
+//   - saves a copy of the app's data first (with the app stopped), installs by running the new
+//     release's own install.sh, and goes back to the version that worked, together with that
+//     copy of the data, when the new one doesn't start;
 //   - writes what happened to /var/lib/librehost-yt-updates/status.json for the app to show.
 //
 // The app (an unprivileged user) can only ask for a check or for the version that GitHub
@@ -27,6 +28,10 @@ const DATA = '/var/lib/librehost-yt';
 const ETC = '/etc/librehost-yt';
 const STATE_DIR = '/var/lib/librehost-yt-updates';
 const CACHE = '/var/cache/librehost-yt-update';
+// Copies of the data made right before each update (owner, Nov 30, 2026): a new version that
+// changed the data and then failed must not leave the older one with data it can't read.
+export const BACKUPS = '/var/backups/librehost-yt-updates';
+const ASIDE = `${DATA}.after-failed-update`;
 export const REQUEST = path.join(DATA, 'update-request');
 export const STATUS = path.join(STATE_DIR, 'status.json');
 export const MANAGED = path.join(ETC, 'managed.json');
@@ -69,6 +74,14 @@ export function notesBetween(md, from, to) {
   }
   return out.slice(0, 12);
 }
+
+// Names of the data copies, e.g. data-20261130T191935Z-before-0.9.0.tar.gz (time first, so they
+// sort by age). Returns the ones to delete: all but the newest `keep`.
+export function copiesToDelete(names, keep = 2) {
+  const ours = (names || []).filter(n => /^data-\d{8}T\d{6}Z-before-\d{1,4}\.\d{1,4}\.\d{1,4}\.tar\.gz$/.test(n)).sort();
+  return ours.slice(0, Math.max(0, ours.length - keep));
+}
+export const copyName = (when, from) => `data-${when.toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '')}-before-${from}.tar.gz`;
 
 // The switch in Settings. Missing or unreadable settings mean the default: on.
 export function switchOn(settingsText) {
@@ -124,6 +137,42 @@ function run(cmd, args, opts = {}) {
   return r;
 }
 
+// Stops the app (so everything it keeps in memory is written) and packs its data folder. When
+// that fails (a full disk, say), the app is started again and nothing else happens.
+function saveData(from) {
+  fs.mkdirSync(BACKUPS, { recursive: true, mode: 0o700 });
+  fs.chmodSync(BACKUPS, 0o700);
+  run('systemctl', ['stop', 'librehost-yt.service']);
+  const file = path.join(BACKUPS, copyName(new Date(), from));
+  const part = `${file}.part`;
+  const r = run('tar', ['-czf', part, '-C', DATA, '.']);
+  if (r.status !== 0) {
+    fs.rmSync(part, { force: true });
+    run('systemctl', ['start', 'librehost-yt.service']);
+    const why = /No space/i.test(r.stderr || '') ? 'the disk is full' : (r.stderr || '').trim().split('\n').pop().slice(0, 200);
+    throw new Error(`a copy of your data could not be made before the update (${why})`);
+  }
+  fs.chmodSync(part, 0o600);
+  fs.renameSync(part, file);
+  for (const old of copiesToDelete(fs.readdirSync(BACKUPS))) fs.rmSync(path.join(BACKUPS, old), { force: true });
+  log(`Saved a copy of the data: ${file}`);
+  return file;
+}
+
+// Puts the copy back with the app stopped. The data the failed version left is kept aside in
+// one folder (the newest only) for a closer look, and removed after the next good update.
+function restoreData(file) {
+  const fresh = `${DATA}.restore`;
+  fs.rmSync(fresh, { recursive: true, force: true });
+  fs.mkdirSync(fresh, { mode: 0o700 });
+  const r = run('tar', ['-xzf', file, '-C', fresh, '--same-owner', '--same-permissions']);
+  if (r.status !== 0) { fs.rmSync(fresh, { recursive: true, force: true }); throw new Error(`the copy could not be unpacked (${(r.stderr || '').trim().slice(0, 200)})`); }
+  fs.rmSync(ASIDE, { recursive: true, force: true });
+  fs.renameSync(DATA, ASIDE);
+  fs.renameSync(fresh, DATA);
+  log(`Put the data back from ${file}; the failed version's data is in ${ASIDE}`);
+}
+
 async function healthy(version, seconds = 40) {
   for (let i = 0; i < seconds; i++) {
     try {
@@ -165,6 +214,8 @@ async function install(version, src) {
     const notes = readText(path.join(dir, 'CHANGES.md'));
 
     const previous = fs.realpathSync(path.join(OPT, 'current'));
+    const from = JSON.parse(fs.readFileSync(path.join(previous, 'package.json'), 'utf8')).version;
+    const copy = saveData(from);
     log(`Installing ${version} (running ${path.join(dir, 'install.sh')} --auto-update)`);
     const r = run('bash', [path.join(dir, 'install.sh'), '--auto-update'], { cwd: dir, timeout: 15 * 60000, stdio: ['ignore', 'pipe', 'pipe'] });
     process.stdout.write(r.stdout || ''); process.stderr.write(r.stderr || '');
@@ -173,18 +224,21 @@ async function install(version, src) {
       .replace(/^Stopped:\s*/, '').replace(/\s*\([^)]*above\)/, '').replace(/\.$/, '');
     if (/did not start/i.test(tail)) tail = '';
     if (r.status !== 0 || !(await healthy(version))) {
-      // Go back: the code the app ran before, then a restart. Data was never touched.
-      let back = false;
+      // Go back: the data as it was and the code the app ran before, then a restart.
+      let back = false, dataBack = false;
       try {
+        run('systemctl', ['stop', 'librehost-yt.service']);
+        try { restoreData(copy); dataBack = true; } catch (err) { log(`Putting the data back failed: ${err.message} (the copy is ${copy})`); }
         if (fs.realpathSync(path.join(OPT, 'current')) !== previous && fs.existsSync(previous)) {
           fs.symlinkSync(previous, path.join(OPT, 'current.back'));
           fs.renameSync(path.join(OPT, 'current.back'), path.join(OPT, 'current'));
         }
         run('systemctl', ['restart', 'librehost-yt.service']);
-        back = await healthy(JSON.parse(fs.readFileSync(path.join(previous, 'package.json'), 'utf8')).version);
+        back = await healthy(from);
       } catch (err) { log(`Going back failed: ${err.message}`); }
-      throw Object.assign(new Error(tail ? `the installer stopped: ${tail}` : `version ${version} did not start`), { ran: true, back });
+      throw Object.assign(new Error(tail ? `the installer stopped: ${tail}` : `version ${version} did not start`), { ran: true, back, dataBack, copy });
     }
+    fs.rmSync(ASIDE, { recursive: true, force: true });
     return { notes };
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
@@ -246,7 +300,8 @@ export async function main() {
     } catch (err) {
       failed = { version: target, at: now(), message: err.message, back: !err.ran || !!err.back };
       result = 'failed';
-      message = `The update to ${target} did not work: ${err.message}. ${!err.ran ? `Nothing was changed, and ${installed} keeps running.` : err.back ? `The app went back to ${installed} and keeps running.` : `Going back to ${installed} did not work either; run the installer from a release by hand.`}`;
+      const data = err.dataBack ? ' with your data as it was before the update' : err.ran ? `, but your data could not be put back by itself (a copy from before the update is in ${err.copy})` : '';
+      message = `The update to ${target} did not work: ${err.message}. ${!err.ran ? `Nothing was changed, and ${installed} keeps running.` : err.back ? `The app went back to ${installed}${data}, and it keeps running.` : `Going back to ${installed} did not work either; run the installer from a release by hand${err.dataBack ? '' : ` (a copy of your data from before the update is in ${err.copy})`}.`}`;
       log(message);
     }
   }

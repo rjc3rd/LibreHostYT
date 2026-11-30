@@ -93,7 +93,7 @@ if [[ -n $UNINSTALL ]]; then
   systemctl disable --now $APP.service $APP-cert.timer $APP-update.timer $APP-update.path 2>/dev/null || true
   rm -f /etc/systemd/system/$APP.service /etc/systemd/system/$APP-cert.service /etc/systemd/system/$APP-cert.timer
   rm -f /etc/systemd/system/$APP-update.service /etc/systemd/system/$APP-update.timer /etc/systemd/system/$APP-update.path
-  rm -f /usr/local/sbin/$APP-cert; rm -rf /usr/local/lib/$APP /var/cache/$APP-update /var/lib/$APP-updates
+  rm -f /usr/local/sbin/$APP-cert; rm -rf /usr/local/lib/$APP /var/cache/$APP-update /var/lib/$APP-updates "$DATA.restore"
   rm -f /etc/nginx/sites-enabled/$APP /etc/nginx/sites-available/$APP
   [[ -f /etc/nginx/sites-available/default && ! -e /etc/nginx/sites-enabled/default ]] && ln -s /etc/nginx/sites-available/default /etc/nginx/sites-enabled/default
   systemctl reload nginx 2>/dev/null || true
@@ -101,11 +101,13 @@ if [[ -n $UNINSTALL ]]; then
   systemctl daemon-reload
   say "Done. The app is gone. Kept:"
   say "  - your data:                 $DATA"
+  say "  - copies of your data from before the last updates: /var/backups/$APP-updates"
   say "  - the HTTPS certificate and the LibreHost YT Local Certificate Authority: $ETC"
   say "    (browsers you added the authority to keep a harmless entry; the app's Settings → HTTPS"
   say "    showed how to remove it)"
   say "  - automatic system updates (Debian's unattended-upgrades) and installed packages"
-  say "To delete your data, the certificate and the authority too:  sudo rm -rf $DATA $ETC"
+  say "To delete your data, its copies, the certificate and the authority too:"
+  say "  sudo rm -rf $DATA $DATA.after-failed-update /var/backups/$APP-updates $ETC"
   exit 0
 fi
 

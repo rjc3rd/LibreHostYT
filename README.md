@@ -161,8 +161,8 @@ ssh you@<VM's IP>
 Then download LibreHost YT, unpack it and run the installer, all on the machine:
 
 ```
-wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v0.9.0.tar.gz
-tar -xzf v0.9.0.tar.gz && cd LibreHostYT-0.9.0
+wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v0.9.1.tar.gz
+tar -xzf v0.9.1.tar.gz && cd LibreHostYT-0.9.1
 sudo bash install.sh
 ```
 
@@ -407,8 +407,11 @@ channels, so your own list replaces them.
   - **Bigger updates** (the middle number goes up, for example 0.4 to 0.5) bring new features.
     The app never installs them by itself. It tells you about them, and you install them with
     the Install button in Settings → Updates when you choose.
-  - **If a new version does not start,** the app goes back to the version that worked and says
-    so in Settings → Updates. Updates never change your subscriptions, history or settings.
+  - **Your data is kept.** Updates keep your subscriptions, history and settings. Right before
+    each update, the app saves a copy of them. If the new version does not start, the app goes
+    back to the version that worked, puts that copy back so everything is as it was before the
+    update, and says so in Settings → Updates. The two most recent copies are kept in
+    `/var/backups/librehost-yt-updates`.
   - **To turn it off,** use the first switch in Settings → Updates. The app then does not check
     at all, and you can still use Check now whenever you like. The check sends nothing about you
     to GitHub, although GitHub does see your internet address, as with any website you visit.

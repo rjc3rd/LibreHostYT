@@ -116,3 +116,13 @@ test('update notes end at whole sentences, never mid-word (owner, Nov 29, 2026)'
   const md = `## 0.7.1 (Nov 29, 2026)\n\n- ${'A long note that goes on. '.repeat(20).trim()}\n`;
   assert.equal(up.notesBetween(md, '0.7.0', '0.7.1')[0].length, 'A long note that goes on. '.repeat(20).trim().length);
 });
+
+test('data copies before an update: named by time and version, only the newest two kept', () => {
+  const name = up.copyName(new Date('2026-11-30T19:19:35.123Z'), '0.9.0');
+  assert.equal(name, 'data-20261130T191935Z-before-0.9.0.tar.gz');
+  const names = ['data-20261201T030000Z-before-0.9.1.tar.gz', name, 'data-20261129T010000Z-before-0.8.0.tar.gz',
+    'data-20261202T030000Z-before-0.10.0.tar.gz', 'notes.txt', 'data-x-before-1.0.0.tar.gz', 'data-20261203T030000Z-before-1.0.0.tar.gz.part'];
+  assert.deepEqual(up.copiesToDelete(names), ['data-20261129T010000Z-before-0.8.0.tar.gz', name]);
+  assert.deepEqual(up.copiesToDelete(names.slice(0, 2)), []);
+  assert.deepEqual(up.copiesToDelete([]), []);
+});

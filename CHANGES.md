@@ -8,6 +8,13 @@ How the version numbers work: the last number (0.4.1, 0.4.2) goes up for fixes a
 improvements, which the app installs by itself at night. The middle number (0.5.0) goes up for
 new features, which the app offers and you install when you choose.
 
+## 0.9.1 (November 30, 2026)
+
+- Before each update, the app now saves a copy of your data: subscriptions, groups, history and
+  settings. If the new version does not start, the app goes back to the version that worked and
+  puts the copy back, so everything is exactly as it was before the update. The two most recent
+  copies are kept in /var/backups/librehost-yt-updates.
+
 ## 0.9.0 (November 30, 2026)
 
 - Clicking All on the Subscriptions page now ticks every group's box, so you can untick the groups
