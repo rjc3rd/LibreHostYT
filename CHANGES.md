@@ -8,6 +8,14 @@ How the version numbers work: the last number (0.4.1, 0.4.2) goes up for fixes a
 improvements, which the app installs by itself at night. The middle number (0.5.0) goes up for
 new features, which the app offers and you install when you choose.
 
+## 0.9.0 (November 30, 2026)
+
+- Clicking All on the Subscriptions page now ticks every group's box, so you can untick the groups
+  you don't want to see, and only those groups are hidden. A group you make later shows up by
+  itself. Clicking a group's name still shows only that group, and ticking every box again brings
+  back All. When no box is ticked, the page says so and offers a Show all button. A channel that
+  is in a hidden group and also in a group that is still ticked keeps showing.
+
 ## 0.8.0 (November 29, 2026)
 
 - A video preview that you leave playing now grows. When you rest the mouse on a thumbnail, the

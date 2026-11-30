@@ -94,3 +94,13 @@ test('Unassigned position: a number from -1 (last) up, default 0', () => {
   assert.equal(settings.update({ groupsUnassignedAt: -9 }).groupsUnassignedAt, -1);
   assert.equal(settings.update({ groupsUnassignedAt: 'x' }).groupsUnassignedAt, -1);
 });
+
+test('group choices: hidden groups are saved, and a deleted group leaves both lists', () => {
+  const s = settings.update({ groupPick: [], groupSkip: ['gaaa', 'unassigned'] });
+  assert.deepEqual(s.groupSkip, ['gaaa', 'unassigned']);
+  assert.deepEqual(settings.forgetGroup('gaaa').groupSkip, ['unassigned']);
+  settings.update({ groupPick: ['gbbb'], groupSkip: [] });
+  assert.deepEqual(settings.forgetGroup('gbbb').groupPick, []); // its last group gone: All
+  assert.deepEqual(settings.forgetGroup('gnone').groupSkip, []);
+  settings.update({ groupPick: [], groupSkip: [] });
+});

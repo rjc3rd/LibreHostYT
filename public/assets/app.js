@@ -449,24 +449,27 @@ const groupName = id => groupById(id)?.name || 'a group';
 const groupsOf = channelId => (S.subs.find(s => s.id === channelId)?.groups || []).filter(id => groupById(id));
 const pickNow = () => (S.settings.groupPick || []).filter(x => x === 'unassigned' || groupById(x));
 const realPick = () => pickNow().filter(x => x !== 'unassigned');
+// All ticks every box; unticking one from there hides just that group (owner, Nov 30). Saved as
+// "All except these" so a group made later shows up by itself.
+const skipNow = () => pickNow().length ? [] : (S.settings.groupSkip || []).filter(x => x === 'unassigned' || groupById(x));
+const keyOn = key => pickNow().length ? pickNow().includes(key) : !skipNow().includes(key);
+const showingAll = () => !pickNow().length && !skipNow().length;
+const nothingPicked = () => !pickNow().length && rowOrder().every(k => skipNow().includes(k));
 const unassignedCount = () => S.subs.filter(s => !groupsOf(s.id).length).length;
 
 // Does Subscriptions show this channel with the current pick? Channels without a group show
 // exactly when the Unassigned box is ticked, so the box always tells the truth (owner, Nov 26).
 function channelShown(channelId) {
   if (!groupsOn()) return true;
-  const pick = pickNow();
-  if (!pick.length) return true;
   const gs = groupsOf(channelId);
-  if (!gs.length) return pick.includes('unassigned');
-  return gs.some(g => pick.includes(g));
+  if (!gs.length) return keyOn('unassigned');
+  return gs.some(keyOn);
 }
 
 // The tag's words: the group being viewed first, then the others; "+N" for the rest.
 function tagWords(channelId) {
   const gs = groupsOf(channelId);
-  const pick = pickNow();
-  const order = [...S.groups.filter(g => gs.includes(g.id) && pick.includes(g.id)), ...S.groups.filter(g => gs.includes(g.id) && !pick.includes(g.id))];
+  const order = [...S.groups.filter(g => gs.includes(g.id) && keyOn(g.id)), ...S.groups.filter(g => gs.includes(g.id) && !keyOn(g.id))];
   return { first: order[0]?.name || '', more: order.length - 1, all: order.map(g => g.name) };
 }
 
@@ -545,10 +548,11 @@ function groupMenu(c, at, btn) {
   el.querySelector('button')?.focus({ preventScroll: true });
 }
 
-async function savePick(next) {
-  S.settings.groupPick = next;
+// pick: the groups shown ([] = All); skip: with All, the groups unticked from it.
+async function savePick(next, skip = []) {
+  S.settings.groupPick = next; S.settings.groupSkip = skip;
   document.dispatchEvent(new CustomEvent('groups-pick'));
-  try { await saveSetting({ groupPick: next }); } catch { toast('Your choice of groups could not be saved.'); }
+  try { await saveSetting({ groupPick: next, groupSkip: skip }); } catch { toast('Your choice of groups could not be saved.'); }
 }
 
 // The order of the row: Unassigned and the groups, as the owner arranged them (Nov 26).
@@ -598,6 +602,7 @@ function sortGroupsAZ() {
 // The row across the top of Subscriptions: All · Unassigned and the groups in your order ·
 // "…" · Add group. Groups that do not fit on one line go into the "…" menu (owner, Nov 26).
 // Click a name = only that one; click its box = add it to (or take it from) what's shown.
+// All ticks every box, so a box unticked from there hides only that group.
 // Drag a pill (in the row or in the menu) to move it; Alt and the arrow keys do the same.
 function groupPicker() {
   const row = h('div', { class: 'gpick', role: 'group', 'aria-label': 'Groups to show' });
@@ -609,10 +614,20 @@ function groupPicker() {
     keys.splice(i, 1); keys.splice(j, 0, key);
     focusKey = key; saveOrder(keys);
   };
+  // From All (or All minus some), a box changes the "except" list; from a picked few, the pick
+  // itself. Ticking every box lights All again; unticking the last one shows nothing.
+  const toggleKey = (key, on) => {
+    const keys = rowOrder(), pick = pickNow();
+    if (!pick.length) return savePick([], on ? [...skipNow(), key] : skipNow().filter(x => x !== key));
+    const next = on ? pick.filter(x => x !== key) : [...pick, key];
+    if (!next.length) return savePick([], keys);
+    if (keys.every(k => next.includes(k))) return savePick([]);
+    return savePick(next);
+  };
   const pickParts = (key, label) => {
-    const pick = pickNow(), on = pick.includes(key);
+    const on = keyOn(key);
     const box = h('button', { class: 'box', role: 'checkbox', 'aria-checked': String(on), 'aria-label': `${on ? 'Stop showing' : 'Also show'} ${label}`, title: on ? `Stop showing ${label}` : `Also show ${label}`,
-      onclick: () => savePick(on ? pick.filter(x => x !== key) : [...pick, key]) }, on ? icon('check') : null);
+      onclick: () => toggleKey(key, on) }, on ? icon('check') : null);
     // Picking one group by its name also ticks Unassigned (Settings switch, on by default), so
     // channels that have not been sorted yet stay in sight until the box is unticked.
     const name = h('button', { class: 'name', title: `Show only ${label}. Drag to move it.`, dataset: { key },
@@ -683,19 +698,21 @@ function groupPicker() {
     }
     chips.forEach((c, i) => { c.hidden = i >= n; });
     hidden = chips.slice(n).map(c => c.dataset.key);
-    const pick = pickNow(), lit = hidden.filter(k => pick.includes(k)).length;
+    // The count tells what differs from All inside "…": from a picked few, the ones picked; from
+    // All minus some, the ones hidden.
+    const few = pickNow().length > 0, lit = hidden.filter(k => keyOn(k) === few).length;
     moreBtn.classList.toggle('on', lit > 0);
     put(moreBtn, icon('moreH'), lit ? h('span', { class: 'cnt' }, `${lit}`) : null);
-    const words = `${hidden.length} more group${hidden.length === 1 ? '' : 's'}${lit ? `, ${lit} of them picked` : ''}`;
+    const words = `${hidden.length} more group${hidden.length === 1 ? '' : 's'}${lit ? `, ${lit} of them ${few ? 'picked' : 'hidden'}` : ''}`;
     moreBtn.title = words; moreBtn.setAttribute('aria-label', `${words}. Show them`);
   }
 
   function draw() {
     const wasOpen = menuEl && openMenu?.el === menuEl;
     if (wasOpen) closeMenu();
-    const pick = pickNow();
-    allBtn.className = `gchip all${pick.length ? '' : ' on'}`;
-    allBtn.setAttribute('aria-pressed', String(!pick.length));
+    const all = showingAll();
+    allBtn.className = `gchip all${all ? ' on' : ''}`;
+    allBtn.setAttribute('aria-pressed', String(all));
     addBtn.hidden = false; adding.hidden = true; adding.firstChild.value = '';
     put(row, allBtn, rowOrder().map(chip), moreBtn, addBtn, adding);
     fit();
@@ -1452,12 +1469,18 @@ async function viewSubscriptions(view, alive) {
   }
   function paint(fresh) {
     const r = { items: sorted(items.filter(v => channelShown(v.channelId))), status: S.feed };
-    if (!r.items.length && items.length && groupsOn() && pickNow().length) {
-      const names = pickNow().map(x => x === 'unassigned' ? 'Unassigned' : groupName(x));
+    if (groupsOn() && nothingPicked()) {
       body.replaceChildren(h('div', { class: 'empty' },
-        h('h2', {}, `Nothing to show in ${names.join(', ')}`),
-        h('p', {}, realPick().length && !S.subs.some(s => groupsOf(s.id).some(g => realPick().includes(g)))
-          ? 'There are no channels in this group yet. You can add some with the tag under any video or on the Channels page.'
+        h('h2', {}, 'No groups are picked'),
+        h('p', {}, 'Tick a group above to see its videos, or show the videos from every group.'),
+        h('button', { class: 'btn', onclick: () => savePick([]) }, 'Show all')));
+    } else if (!r.items.length && items.length && groupsOn() && !showingAll()) {
+      const shown = rowOrder().filter(keyOn), real = shown.filter(x => x !== 'unassigned');
+      const names = shown.map(keyLabel);
+      body.replaceChildren(h('div', { class: 'empty' },
+        h('h2', {}, names.length <= 3 ? `Nothing to show in ${names.join(', ')}` : 'Nothing to show in the groups you picked'),
+        h('p', {}, real.length && !S.subs.some(s => groupsOf(s.id).some(g => real.includes(g)))
+          ? `There are no channels in ${real.length === 1 ? 'this group' : 'these groups'} yet. You can add some with the tag under any video or on the Channels page.`
           : 'These channels have no new videos right now.'),
         h('button', { class: 'btn', onclick: () => savePick([]) }, 'Show all')));
     } else if (!r.items.length) {

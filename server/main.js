@@ -414,8 +414,7 @@ async function api(req, url, body) {
   if (m === 'POST' && p === '/groups/rename') return { groups: library.renameGroup(String(body.id || ''), body.name) };
   if (m === 'POST' && p === '/groups/delete') {
     const removed = library.deleteGroup(String(body.id || ''));
-    const pick = settings.get().groupPick;
-    if (pick.includes(removed.group.id)) settings.update({ groupPick: pick.filter(x => x !== removed.group.id) });
+    settings.forgetGroup(removed.group.id);
     return { removed, groups: library.groups(), subscriptions: library.subscriptions(), settings: settings.get() };
   }
   if (m === 'POST' && p === '/groups/undelete') { library.undeleteGroup(body); return { groups: library.groups(), subscriptions: library.subscriptions() }; }

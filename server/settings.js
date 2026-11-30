@@ -65,6 +65,7 @@ export const DEFAULTS = {
   groupsShowUnassigned: true, // channels with no group show in every group
   groupsOnCards: true,        // the group tag under views and age on Subscriptions cards
   groupPick: [],              // what Subscriptions shows: [] = All, else group ids and/or 'unassigned'
+  groupSkip: [],              // with groupPick empty: the groups unticked from All (owner, Nov 30)
   groupsUnassignedAt: 0,      // where Unassigned sits among the groups in that row (0 = first, -1 = last)
 };
 
@@ -111,4 +112,11 @@ export function update(patch) {
   }
   store.save('settings', next);
   return next;
+}
+
+// A deleted group leaves both group choices; a pick that loses its last group becomes All.
+export function forgetGroup(id) {
+  const { groupPick, groupSkip } = get();
+  if (!groupPick.includes(id) && !groupSkip.includes(id)) return get();
+  return update({ groupPick: groupPick.filter(x => x !== id), groupSkip: groupSkip.filter(x => x !== id) });
 }

@@ -40,7 +40,8 @@ project. LibreHost YT is unofficial and not affiliated with YouTube or Google.
   You can turn this off or choose a different wait in Settings.
 - **Groups (optional):** sort your channels into groups such as camping, garage or
   news, and pick which ones Subscriptions shows. A channel can be in several
-  groups; tick boxes to see several at once. Drag the groups into the order you
+  groups; tick boxes to see several at once, or click All and untick the groups
+  you want to hide. Drag the groups into the order you
   like; those that don't fit on one line wait behind a "…" button. While a
   video plays, you can change its channel's group right below the player. Off
   by default.
@@ -160,8 +161,8 @@ ssh you@<VM's IP>
 Then download LibreHost YT, unpack it and run the installer, all on the machine:
 
 ```
-wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v0.8.0.tar.gz
-tar -xzf v0.8.0.tar.gz && cd LibreHostYT-0.8.0
+wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v0.9.0.tar.gz
+tar -xzf v0.9.0.tar.gz && cd LibreHostYT-0.9.0
 sudo bash install.sh
 ```
 
