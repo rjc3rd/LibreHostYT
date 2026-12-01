@@ -6,11 +6,16 @@ import path from 'node:path';
 import * as store from './store.js';
 import * as settings from './settings.js';
 import * as library from './library.js';
+import { isChannel, isVideo, isOther, siteOf, SITE_IMAGE, SITE_VIDEO_URL, EMBED_CODE } from './ids.js';
 
-const ID = /^UC[\w-]{22}$/;
-const VID = /^[\w-]{11}$/;
+// YouTube and Rumble ids (ids.js).
+const ID = { test: isChannel };
+const VID = { test: isVideo };
 const clean = (s, n = 300) => String(s ?? '').slice(0, n);
-const cleanImg = u => (/^https:\/\/[\w.-]+\.(ggpht|googleusercontent|ytimg)\.com\//.test(u || '') ? String(u).slice(0, 600) : '');
+const cleanImg = u => (/^https:\/\/[\w.-]+\.(ggpht|googleusercontent|ytimg)\.com\//.test(u || '') || SITE_IMAGE.test(u || '') ? String(u).slice(0, 800) : '');
+// Another site's video in History or Saved keeps what it needs to show and play again.
+const rumbleBits = (id, e) => (isOther(id) ? { source: siteOf(id), thumb: cleanImg(e.thumb),
+  url: SITE_VIDEO_URL.test(e.url || '') ? e.url : '', embed: EMBED_CODE.test(e.embed || '') ? e.embed : '' } : {});
 const PARTS = ['subscriptions', 'groups', 'blocked', 'history', 'saved', 'settings', 'searches'];
 const GID = /^g[a-z0-9]{2,16}$/;
 
@@ -68,11 +73,11 @@ function read(data) {
         if (!VID.test(id) || !e || typeof e !== 'object') continue;
         out.history[id] = { id, title: clean(e.title), channelId: ID.test(e.channelId) ? e.channelId : '', channelName: clean(e.channelName, 120),
           lengthSeconds: Math.max(0, Number(e.lengthSeconds) || 0), progress: Math.max(0, Number(e.progress) || 0),
-          watchedAt: Number(e.watchedAt) || 0, firstWatchedAt: Number(e.firstWatchedAt) || Number(e.watchedAt) || 0 };
+          watchedAt: Number(e.watchedAt) || 0, firstWatchedAt: Number(e.firstWatchedAt) || Number(e.watchedAt) || 0, ...rumbleBits(id, e) };
       }
     }
     if (Array.isArray(data.saved)) out.saved = data.saved.filter(v => VID.test(v?.id)).map(v => ({ id: v.id, title: clean(v.title), channelId: ID.test(v.channelId) ? v.channelId : '',
-      channelName: clean(v.channelName, 120), duration: clean(v.duration, 12), lengthSeconds: Number(v.lengthSeconds) || 0, thumb: cleanImg(v.thumb), at: Number(v.at) || Date.now() }));
+      channelName: clean(v.channelName, 120), duration: clean(v.duration, 12), lengthSeconds: Number(v.lengthSeconds) || 0, thumb: cleanImg(v.thumb), at: Number(v.at) || Date.now(), ...rumbleBits(v.id, v) }));
     if (data.settings && typeof data.settings === 'object') out.settings = data.settings;
     if (Array.isArray(data.searches)) out.searches = data.searches.filter(s => s && typeof s.q === 'string').map(s => ({ q: clean(s.q, 200), at: Number(s.at) || 0 })).slice(0, 50);
   } else if (Array.isArray(data.subscriptions) && data.subscriptions.some(s => s && 'service_id' in s)) {

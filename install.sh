@@ -312,7 +312,7 @@ ln -sfn "$REL" "$OPT/current.new" && mv -Tf "$OPT/current.new" "$OPT/current"
 # keep the newest 3 releases
 ls -1dt "$OPT"/releases/* | tail -n +4 | xargs -r rm -rf
 say "  Code: $REL"
-say "  Data: $DATA ($( [[ -n $UPDATE ]] && echo 'kept as it was' || echo 'new, starts with 8 starter channels'))"
+say "  Data: $DATA ($( [[ -n $UPDATE ]] && echo 'kept as it was' || echo 'new, starts with 20 starter channels in four groups'))"
 
 # ---------------- 7. certificate ----------------
 step "HTTPS certificate (signed by this install's own local authority)"

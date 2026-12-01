@@ -2,6 +2,8 @@
 // site, so browser privacy extensions don't block them as third-party
 // images. Only YouTube's image hosts and image files: not a general proxy.
 
+import { SITE_IMAGE_HOST } from './ids.js';
+
 const MAX_BYTES = 3 * 1024 * 1024;
 const CACHE_BYTES = 60 * 1024 * 1024;
 const cache = new Map(); // url -> { type, body, at }
@@ -10,10 +12,13 @@ let cached = 0;
 const THUMB_PATH = /^\/(vi|vi_webp)\/[\w-]{11}\/[\w-]{1,40}\.(jpg|webp)$|^\/pl_c\/[\w-]{10,64}\/[\w-]{1,40}\.(jpg|webp)$/;
 const STATION_PATH = /^\/s_p\/[\w-]{10,64}\/[\w-]{1,40}\.(jpg|webp)$/; // YouTube Music playlist covers (Explore → Music)
 const AVATAR_HOST = /^yt\d?\.(ggpht|googleusercontent)\.com$/;
+// The other sites' thumbnails and channel pictures (owner, Nov 30, 2026): Rumble's, Odysee's and
+// BitChute's own image servers only (ids.js).
 
 // "/img/vi/<id>/<file>.jpg?<YouTube's own query>" -> i.ytimg.com (also /img/pl_c/<list>/<file>.jpg: podcast covers)
 // "/img/s_p/<list>/<file>.jpg?<sqp, rs>" -> i9.ytimg.com (YouTube Music playlist covers)
 // "/img/a?u=<encoded yt3.ggpht.com / yt3.googleusercontent.com URL>"
+// "/img/r?u=<encoded URL>" (Rumble, Odysee and BitChute thumbnails and channel pictures)
 export function upstream(url) {
   if (url.pathname.startsWith('/img/s_p/')) {
     const path = url.pathname.slice(4);
@@ -28,6 +33,13 @@ export function upstream(url) {
     const q = new URLSearchParams();
     for (const k of ['sqp', 'rs']) if (url.searchParams.get(k)) q.set(k, url.searchParams.get(k));
     return `https://i.ytimg.com${path}${q.size ? `?${q}` : ''}`;
+  }
+  if (url.pathname === '/img/r') {
+    try {
+      const u = new URL(url.searchParams.get('u') || '');
+      if (u.protocol !== 'https:' || !SITE_IMAGE_HOST.test(u.hostname) || u.port || u.username || u.password) return null;
+      return u.href;
+    } catch { return null; }
   }
   if (url.pathname === '/img/a') {
     try {

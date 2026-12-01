@@ -55,16 +55,27 @@ test('files it can’t read get a plain answer', () => {
   assert.throws(() => importer.parse('x.db', B('')), /empty/);
 });
 
-test('starter channels on a fresh data folder; import adds and can replace them', () => {
+test('starter channels on a fresh data folder; import adds and can replace them', async () => {
   assert.equal(starter.addIfFresh(), true);
   assert.equal(library.subscriptions().length, starter.STARTER.length);
   assert.equal(starter.stillSubscribed().length, starter.STARTER.length);
   assert.deepEqual(library.blocked().map(b => b.name), ['Roel Van de Paar']);
+  // Starter groups (Dec 1, 2026): on, every channel in one except the two left unassigned on
+  // purpose, and the first-visit questions still come (only groupsOn was written).
+  assert.deepEqual(library.groups().map(g => g.name), ['Science', 'Tech', 'Commentary', 'News & Politics']);
+  assert.equal(settings.get().groupsOn, true);
+  assert.equal(settings.isFresh(), true);
+  const none = library.subscriptions().filter(s => !(s.groups || []).length).map(s => s.name).sort();
+  assert.deepEqual(none, ['PewDiePie', 'Power Slap']);
+  for (const g of library.groups()) assert.ok(library.subscriptions().some(s => (s.groups || []).includes(g.id)), `${g.name} has channels`);
+  const ids = await import('../server/ids.js');
+  for (const s of starter.STARTER) assert.ok(ids.isChannel(s.id), `${s.name} has a valid id`);
   const r = importer.parse('subs.csv', B(`${V},x,Veritasium\nUCxxxxxxxxxxxxxxxxxxxxxx,y,Someone\n`));
   assert.equal(importer.preview(r).newSubscriptions, 1);
   starter.removeAll();
   importer.apply(r);
   assert.deepEqual(library.subscriptions().map(s => s.id).sort(), [V, 'UCxxxxxxxxxxxxxxxxxxxxxx'].sort());
+  assert.deepEqual(library.groups(), [], 'starter groups left empty are removed with the starter channels');
   assert.equal(starter.addIfFresh(), false, 'never added again to an existing data folder');
   assert.ok(dataDir);
   assert.equal(settings.get().theme, 'system');

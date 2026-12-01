@@ -107,12 +107,18 @@ function parseLockup(x) {
   for (const r of md.metadata?.metadata_rows || []) {
     for (const b of r?.badges || []) badges.push({ text: text(b.text), style: b.style || b.badge_style || '' });
   }
-  const rows = (md.metadata?.metadata_rows || []).map(r => (r.metadata_parts || []).map(p => text(p.text)).filter(Boolean));
+  const mdRows = md.metadata?.metadata_rows || [];
+  const rows = mdRows.map(r => (r.metadata_parts || []).map(p => text(p.text)).filter(Boolean));
   const parts = rows.flat();
+  // Search results (Nov 30, 2026) put the channel name beside a small avatar ("avatar
+  // stack") instead of as plain text; read it from there first. The fallback is the first
+  // row's first text, unless that is really a view count or an age.
+  const stackName = mdRows.flatMap(r => r.metadata_parts || []).map(p => text(p.avatar_stack?.text)).find(Boolean) || '';
+  const firstText = rows.length >= 2 ? (rows[0][0] || '') : '';
   const v = {
     id, title: text(md.title),
     channelId: findBrowseId(md.image) || findBrowseId(md.metadata) || '',
-    channelName: rows.length >= 2 ? (rows[0][0] || '') : '',
+    channelName: stackName || (VIEW_RE.test(firstText) || AGE_RE.test(firstText) ? '' : firstText),
     avatar: avatarUrl(md.image?.avatar?.image),
     thumb: bestThumb(x.content_image?.image, id),
     duration: (badges.find(b => /^\d+(:\d{1,2}){1,2}$/.test(b.text)) || {}).text || '',

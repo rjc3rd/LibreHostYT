@@ -107,7 +107,8 @@ async function api(path, body) {
 // Subscribe buttons, subscribed marks, side bar pictures, group tags and the page it shows.
 // Other browsers and devices see the change the next time they open a page.
 const TAB_NEWS = [[/^\/(subscribe|unsubscribe|subscribe-many|unsubscribe-many|subscriptions\/)/, 'subs'],
-  [/^\/groups\//, 'groups'], [/^\/levels\/pin/, 'levels'], [/^\/(block|unblock)$/, 'blocked'], [/^\/restore$/, 'subs']];
+  [/^\/groups\//, 'groups'], [/^\/levels\/pin/, 'levels'], [/^\/(block|unblock)$/, 'blocked'], [/^\/restore$/, 'subs'],
+  [/^\/settings$/, 'settings']];
 const tabLine = (() => { try { return new BroadcastChannel('librehost-yt'); } catch { return null; } })();
 let tabNews = new Set(), tabTimer = null;
 function tellTabs(what) {
@@ -122,6 +123,15 @@ async function syncFromVm(what) {
   const st = await api('/state');
   S.subs = st.subscriptions; S.groups = st.groups || []; S.blocked = st.blocked || S.blocked;
   const after = new Set(S.subs.map(x => x.id));
+  // A change in Settings (owner, Dec 1, 2026): the parts every page shares follow at once (colors,
+  // card size, side bar, subscribed marks, and the top bar's hint for the sites switched on). The
+  // page itself is never redrawn, so a paused video stays where it is; it follows on the next page.
+  if (what.includes('settings')) {
+    S.settings = st.settings;
+    applyTheme(S.settings.theme); applyPalette(S.settings.palette); applyCardSize(S.settings.cardSize);
+    $('#shell').classList.toggle('labels', !!S.settings.railLabels);
+    refreshTopbar();
+  }
   drawRail(); markSubscribed(); refreshTags();
   for (const id of new Set([...before, ...after])) if (before.has(id) !== after.has(id)) document.dispatchEvent(new CustomEvent('subs-changed', { detail: id }));
   document.dispatchEvent(new CustomEvent('tabs-synced', { detail: { what } }));
@@ -178,6 +188,8 @@ function viaVm(src) {
       return `/img${u.pathname}${q.size ? `?${q}` : ''}`;
     }
     if (/^yt\d?\.(ggpht|googleusercontent)\.com$/.test(u.hostname)) return `/img/a?u=${encodeURIComponent(u.href)}`;
+    // Rumble's, Odysee's and BitChute's own image servers, through the VM like YouTube's.
+    if (/^(([a-z0-9-]+\.)+rumble\.cloud|thumbs\.odycdn\.com|thumbnails\.odycdn\.com|thumbnails\.lbry\.com|static-\d{1,2}\.bitchute\.com)$/i.test(u.hostname)) return `/img/r?u=${encodeURIComponent(u.href)}`;
   } catch { /* not a URL */ }
   return src;
 }
@@ -228,9 +240,55 @@ function internalUrl(u) {
   return '';
 }
 
+// The site a pasted link belongs to (owner, Dec 1, 2026), for the top bar's label: 'rumble',
+// 'odysee' or 'bitchute' for those sites' addresses, else '' (YouTube links and words).
+function linkSite(v) {
+  const m = /^(?:https?:\/\/)?(?:[a-z]+\.)?(rumble|odysee|bitchute)\.com\/\S*$/i.exec(String(v || '').trim());
+  return m ? m[1].toLowerCase() : '';
+}
+
 // ---------------- app state ----------------
 const S = { settings: {}, subs: [], groups: [], blocked: [], saved: new Set(), feed: {}, version: '', fresh: false, starter: 0, https: { available: false, names: [] } };
 const subscribed = id => S.subs.some(s => s.id === id);
+
+// ---------------- Other sites: Rumble, Odysee, BitChute (owner, Nov 30, 2026) ----------------
+// Their channels and videos live beside the YouTube ones, with the site's name as the id's prefix
+// ("rumble:…", "odysee:…", "bitchute:…"). Their channel names link to the channel on its own site
+// (the app has no channel page for them), and their videos play on the app's watch page in the
+// site's own embedded player. Each site has its own switch in Settings → Sites.
+const SITE_LABEL = { youtube: 'YouTube', rumble: 'Rumble', odysee: 'Odysee', bitchute: 'BitChute' };
+const OTHER_SITES = ['rumble', 'odysee', 'bitchute'];
+const siteOf = id => (typeof id === 'string' && OTHER_SITES.includes(id.split(':')[0]) ? id.split(':')[0] : 'youtube');
+const isOther = id => siteOf(id) !== 'youtube';
+const siteOn = site => site === 'youtube' || S.settings[site] !== false;
+const otherSitesOn = () => OTHER_SITES.filter(siteOn);
+// Subscriptions the pages show: another site's only while that site is on.
+const shownSubs = () => S.subs.filter(s => siteOn(siteOf(s.id)));
+function siteChannelUrl(id) {
+  const [site, ...rest] = String(id || '').split(':');
+  if (site === 'rumble' && /^(c|user)$/.test(rest[0])) return `https://rumble.com/${rest[0]}/${rest[1]}`;
+  if (site === 'odysee' && rest.length === 2) return `https://odysee.com/@${encodeURIComponent(rest[0].slice(1))}:${rest[1]}`;
+  if (site === 'bitchute' && rest[0] === 'c') return `https://www.bitchute.com/channel/${rest[1]}/`;
+  return '';
+}
+// Where a channel name or picture goes: its channel page inside the app (owner, Nov 30, 2026: the
+// other sites' channels too; their page has a button to open the channel on its own site).
+const chanHref = id => (isOther(id) ? `/site-channel?id=${encodeURIComponent(id)}` : `/channel/${id}`);
+const chanLink = (id, attrs, ...kids) => h('a', { ...attrs, href: chanHref(id), 'data-link': true }, ...kids);
+const videoPageUrl = v => (isOther(v.id) ? v.url || '' : `https://www.youtube.com/watch?v=${v.id}`);
+// The small site label on video cards (other sites only) and under names on Channels: words, no logos.
+// YouTube videos get the label too while any other site is switched on (owner, Dec 1, 2026), so
+// every card says where it comes from; with YouTube alone it goes without saying.
+const sourceMark = id => (isOther(id) || otherSitesOn().length ? h('span', { class: `src-mark ${siteOf(id)}`, title: `A ${SITE_LABEL[siteOf(id)]} channel` }, SITE_LABEL[siteOf(id)]) : null);
+// The site pill under each name on the Channels page (owner, Nov 30, 2026): plain words, no logos.
+// Shown only while more than one site is in use; with YouTube alone every card would say the same.
+const moreThanOneSite = () => S.subs.some(s => isOther(s.id) && siteOn(siteOf(s.id)));
+const sitePill = id => h('span', { class: `src-mark site ${siteOf(id)}` }, SITE_LABEL[siteOf(id)]);
+// Sites in use on Subscriptions: YouTube, and each other site that is on and has a channel you follow.
+const subsSites = () => ['youtube', ...OTHER_SITES.filter(k => siteOn(k) && S.subs.some(s => siteOf(s.id) === k))];
+// The sites ticked on Subscriptions' row (owner, Nov 30, 2026); one always stays ticked.
+const subsSitesPicked = () => { const all = subsSites(), p = all.filter(k => !(S.settings.subsSiteSkip || []).includes(k)); return p.length ? p : all; };
+const subsSiteShown = site => subsSitesPicked().includes(site);
 
 async function loadState() {
   const st = await api('/state');
@@ -278,7 +336,8 @@ async function saveSetting(patch) {
   if ('markSubscribed' in patch) markSubscribed();
   if ('cardSize' in patch) applyCardSize(S.settings.cardSize);
   if ('railLabels' in patch) $('#shell').classList.toggle('labels', !!S.settings.railLabels);
-  if ('showRailAvatars' in patch || 'railLabels' in patch || 'showExplore' in patch) drawRail();
+  if (OTHER_SITES.some(k => k in patch)) refreshTopbar();
+  if ('showRailAvatars' in patch || 'railLabels' in patch || 'showExplore' in patch || OTHER_SITES.some(k => k in patch)) drawRail();
 }
 
 // ---------------- toasts and menus ----------------
@@ -334,8 +393,10 @@ function videoMenu(v, card) {
       ? { icon: 'eyeOff', label: 'Mark as not watched', run: async () => { await api('/watched', { id: v.id, watched: false }); v.watched = false; card?.classList.remove('watched'); card?.querySelector('.bar')?.remove(); toast('Marked as not watched'); } }
       : { icon: 'check', label: 'Mark as watched', run: async () => { await api('/watched', { id: v.id, watched: true, title: v.title, channelId: v.channelId, channelName: v.channelName, lengthSeconds: v.lengthSeconds }); v.watched = true; if (S.settings.watched === 'hide' && card?.dataset.feed) card.remove(); else card?.classList.add('watched'); toast('Marked as watched'); } },
     '-',
-    { icon: 'link', label: 'Copy link', run: () => copyLink(v.id) },
-    { icon: 'external', label: 'Open on YouTube', run: () => { location.href = `https://www.youtube.com/watch?v=${v.id}`; } },
+    { icon: 'link', label: 'Copy link', run: () => (isOther(v.id) ? copyText(v.url || '', 'Link copied') : copyLink(v.id)) },
+    isOther(v.id)
+      ? { icon: 'external', label: `Open on ${SITE_LABEL[siteOf(v.id)]}`, run: () => { if (v.url) location.href = v.url; } }
+      : { icon: 'external', label: 'Open on YouTube', run: () => { location.href = `https://www.youtube.com/watch?v=${v.id}`; } },
     { icon: 'newTab', label: 'Open in another tab', run: () => window.open(`/watch?v=${v.id}`, '_blank', 'noopener') },
   ];
   if (v.channelId && groupsOn() && subscribed(v.channelId)) {
@@ -460,6 +521,7 @@ const unassignedCount = () => S.subs.filter(s => !groupsOf(s.id).length).length;
 // Does Subscriptions show this channel with the current pick? Channels without a group show
 // exactly when the Unassigned box is ticked, so the box always tells the truth (owner, Nov 26).
 function channelShown(channelId) {
+  if (!subsSiteShown(siteOf(channelId))) return false;
   if (!groupsOn()) return true;
   const gs = groupsOf(channelId);
   if (!gs.length) return keyOn('unassigned');
@@ -863,8 +925,9 @@ function card(v, { feed = false, list = '' } = {}) {
   const href = `/watch?v=${v.id}${list ? `&list=${encodeURIComponent(list)}` : ''}`;
   const showAv = !!v.avatar;
   const sub = [];
-  if (v.channelName) sub.push(v.channelId ? h('a', { href: `/channel/${v.channelId}`, 'data-link': true }, v.channelName) : v.channelName);
+  if (v.channelName) sub.push(v.channelId ? chanLink(v.channelId, {}, v.channelName) : v.channelName);
   if (v.channelId) sub.push(subMark(v.channelId, v.channelName));
+  sub.push(sourceMark(v.id));
   const meta = [];
   if (S.settings.showViews && v.views) meta.push(views(v.views));
   // Count from the upload time so the label stays current between channel checks;
@@ -878,11 +941,13 @@ function card(v, { feed = false, list = '' } = {}) {
   const el = h('article', { class: `card${v.watched ? ' watched' : ''}`, dataset: { id: v.id, channel: v.channelId || '', ...(feed ? { feed: '1' } : {}) } },
     h('a', { class: 'thumb', href, 'data-link': true, 'aria-label': v.title },
       // Data saver: always YouTube's small 320 px thumbnail.
-      h('img', { src: viaVm(S.settings.dataSaver || !v.thumb ? `https://i.ytimg.com/vi/${v.id}/mqdefault.jpg` : v.thumb), alt: '', loading: 'lazy', decoding: 'async' }),
+      // Other sites' videos always use their own thumbnail.
+      isOther(v.id) ? (v.thumb ? h('img', { src: viaVm(v.thumb), alt: '', loading: 'lazy', decoding: 'async' }) : h('div', { class: 'ph', 'aria-hidden': 'true' }))
+        : h('img', { src: viaVm(S.settings.dataSaver || !v.thumb ? `https://i.ytimg.com/vi/${v.id}/mqdefault.jpg` : v.thumb), alt: '', loading: 'lazy', decoding: 'async' }),
       badge,
       v.watched && pct > 0 ? h('span', { class: 'bar' }, h('i', { style: null, dataset: { w: pct } })) : null),
     h('div', { class: 'body' },
-      showAv ? h('a', { href: v.channelId ? `/channel/${v.channelId}` : href, 'data-link': true, tabindex: '-1', 'aria-hidden': 'true' }, img(v.avatar, 'av')) : h('span'),
+      showAv ? (v.channelId ? chanLink(v.channelId, { tabindex: '-1', 'aria-hidden': 'true' }, img(v.avatar, 'av')) : h('a', { href, 'data-link': true, tabindex: '-1', 'aria-hidden': 'true' }, img(v.avatar, 'av'))) : h('span'),
       h('div', {},
         h('a', { class: 'title', href, 'data-link': true }, title(v.title)),
         sub.length ? h('div', { class: 'sub' }, sub) : null,
@@ -895,6 +960,47 @@ function card(v, { feed = false, list = '' } = {}) {
   el._video = v;
   return el;
 }
+
+// ---------------- Full title on hover (owner, Nov 30, 2026) ----------------
+// A title cut off after two lines shows in full in a small box over the card when the mouse
+// rests on the title itself (never the thumbnail) for TITLE_TIP_DELAY. Sweeping past shows
+// nothing, titles that already fit show nothing, and the box takes no clicks, so clicking
+// still opens the video. It sits on top of the card, so nothing on the page moves.
+const TITLE_TIP_DELAY = 800;
+const titleTip = { el: null, timer: null, link: null };
+function hideTitleTip() {
+  clearTimeout(titleTip.timer);
+  titleTip.el?.remove();
+  Object.assign(titleTip, { el: null, timer: null, link: null });
+}
+function showTitleTip(link) {
+  if (!link.isConnected || link.scrollHeight <= link.clientHeight + 1) return; // fits: nothing hidden
+  const r = link.getBoundingClientRect(), cs = getComputedStyle(link);
+  const tip = h('div', { class: 'title-tip', 'aria-hidden': 'true' }, link.textContent);
+  // Same font and width as the title, its text exactly over the title's first lines.
+  Object.assign(tip.style, { left: `${r.left - 9}px`, top: `${r.top - 6}px`, width: `${r.width + 18}px`, fontSize: cs.fontSize, lineHeight: cs.lineHeight, fontWeight: cs.fontWeight });
+  document.body.append(tip);
+  // Keep it on screen when the card is near the window's bottom edge.
+  const b = tip.getBoundingClientRect();
+  if (b.bottom > innerHeight - 8) tip.style.top = `${Math.max(8, innerHeight - 8 - b.height)}px`;
+  titleTip.el = tip;
+}
+document.addEventListener('pointerover', e => {
+  if (!canHover.matches) return;
+  const link = e.target.closest?.('.card .title');
+  if (!link || link === titleTip.link) return;
+  hideTitleTip();
+  titleTip.link = link;
+  titleTip.timer = setTimeout(() => showTitleTip(link), TITLE_TIP_DELAY);
+});
+document.addEventListener('pointerout', e => {
+  const link = titleTip.link;
+  if (link && !link.contains(e.relatedTarget)) hideTitleTip();
+});
+for (const ev of ['pointerdown', 'wheel', 'keydown']) document.addEventListener(ev, hideTitleTip, { passive: true, capture: true });
+window.addEventListener('scroll', hideTitleTip, { passive: true, capture: true });
+window.addEventListener('blur', hideTitleTip);
+window.addEventListener('popstate', hideTitleTip);
 
 // ---------------- Hover preview (youtube.com calls it "Inline playback") ----------------
 // Resting the mouse on a thumbnail plays the video there, muted, in YouTube's own
@@ -909,7 +1015,7 @@ const pv = { card: null, timer: null, player: null, layer: null, tick: null, gro
 function previewable(c) {
   const v = c?._video;
   return !!v && S.settings.hoverPreview && !S.settings.dataSaver && canHover.matches
-    && !c.closest('.compact') && !v.live && !v.upcoming && !v.members;
+    && !c.closest('.compact') && !v.live && !v.upcoming && !v.members && !isOther(v.id);
 }
 
 function stopPreview() {
@@ -1223,7 +1329,7 @@ function drawRail() {
     h('div', { class: 'rail-nav' }, NAV.filter(n => !n.when || n.when()).map(n => h('a', { class: 'item', href: n.path, 'data-link': true, title: n.label, 'data-path': n.path }, icon(n.icon), h('span', { class: 'label' }, n.label)))),
     S.settings.showRailAvatars ? h('hr') : null,
     S.settings.showRailAvatars ? h('div', { class: 'rail-avatars', 'aria-label': 'Your channels' },
-      S.subs.map(s => h('a', { href: `/channel/${s.id}`, 'data-link': true, title: s.name }, img(s.avatar, '', ''), h('span', { class: 'name' }, s.name)))) : null);
+      shownSubs().map(s => chanLink(s.id, { title: s.name }, img(s.avatar, '', ''), h('span', { class: 'name' }, s.name)))) : null);
   markRail();
 }
 
@@ -1263,7 +1369,7 @@ function searchDropdown(form, input) {
       kind = 'recent'; items = r.items.map(s => s.q); active = -1; draw();
       return;
     }
-    if (!S.settings.searchSuggestions || internalUrl(v)) { close(); return; }
+    if (!S.settings.searchSuggestions || internalUrl(v) || linkSite(v)) { close(); return; }
     const r = await api(`/suggest?q=${encodeURIComponent(v)}`).catch(() => ({ items: [] }));
     if (my !== seq || document.activeElement !== input) return;
     kind = 'suggest'; items = r.items; active = -1; draw();
@@ -1284,17 +1390,63 @@ function searchDropdown(form, input) {
   return { close };
 }
 
-function drawTopbar() {
-  const q = new URLSearchParams(location.search).get('q') || '';
-  const input = h('input', { type: 'search', name: 'q', placeholder: 'Search YouTube or paste a link', 'aria-label': 'Search', value: q, autocomplete: 'off' });
-  const form = h('form', { class: 'search', role: 'search', onsubmit: e => {
+// The top bar (owner, Dec 1, 2026): search looks on YouTube only, which the "Search YouTube"
+// section at the bar's left says ("YouTube" on phones). A link from Rumble, Odysee or BitChute
+// opens its channel or video in the app, and the section says "Open Rumble link" as soon as such a
+// link is pasted. The hint names only the sites switched on in Settings → Sites ("or paste a
+// Rumble, Odysee or BitChute link"; "or paste a link" on phones) and is empty with none of them on:
+// that YouTube links work needs no explaining (owner).
+const narrowBar = matchMedia('(max-width: 600px)');
+const barHint = () => {
+  const names = otherSitesOn().map(k => SITE_LABEL[k]);
+  if (!names.length) return '';
+  return narrowBar.matches ? 'or paste a link' : `or paste a ${listWords(names)} link`;
+};
+const barWhere = v => {
+  // A link from a site switched off keeps "Search YouTube"; Enter then says that site is off.
+  const site = linkSite(v), name = site && siteOn(site) && SITE_LABEL[site];
+  if (narrowBar.matches) return name || 'YouTube';
+  return name ? `Open ${name} link` : 'Search YouTube';
+};
+// The section is as wide as its longest possible words (invisible copies underneath), so the text
+// in the bar never moves when a pasted link changes them.
+const barWhereSizes = () => ['', ...otherSitesOn().map(k => `${k}.com/x`)].map(barWhere);
+narrowBar.addEventListener('change', () => refreshTopbar());
+// The top bar drawn again for a change of settings, keeping whatever is typed in it.
+function refreshTopbar() {
+  const i = $('#topbar input[name=q]');
+  if (!i) return;
+  const focused = document.activeElement === i;
+  drawTopbar(i.value);
+  if (focused) $('#topbar input[name=q]').focus();
+}
+function drawTopbar(keep) {
+  const q = keep ?? (new URLSearchParams(location.search).get('q') || '');
+  const input = h('input', { type: 'search', name: 'q', placeholder: barHint(), 'aria-label': 'Search YouTube, or paste a link', value: q, autocomplete: 'off' });
+  const whereNow = h('span', { class: 'bs-now' });
+  const where = h('span', { class: 'bar-sec' }, ...barWhereSizes().map(t => h('span', { class: 'bs-size', 'aria-hidden': 'true' }, t)), whereNow);
+  const showWhere = () => {
+    const site = linkSite(input.value);
+    whereNow.textContent = barWhere(input.value);
+    where.title = site && siteOn(site) ? `Opens this ${SITE_LABEL[site]} link in the app` : 'Search looks on YouTube';
+  };
+  input.addEventListener('input', showWhere);
+  showWhere();
+  let opening = false;
+  const form = h('form', { class: 'search', role: 'search', onsubmit: async e => {
     e.preventDefault();
     const v = input.value.trim();
     if (!v) return;
-    const inner = internalUrl(v) || (/^[\w-]{11}$/.test(v) ? `/watch?v=${v}` : '');
     closeDrop();
+    if (linkSite(v)) {
+      if (opening) return;
+      opening = true;
+      try { go((await api(`/site/open?url=${encodeURIComponent(v)}`)).path); } catch (err) { toast(err.message); } finally { opening = false; }
+      return;
+    }
+    const inner = internalUrl(v) || (/^[\w-]{11}$/.test(v) ? `/watch?v=${v}` : '');
     go(inner || `/search?q=${encodeURIComponent(v)}`);
-  } }, input, h('button', { class: 'icon-btn', type: 'submit', 'aria-label': 'Search' }, icon('search')));
+  } }, where, input, h('button', { class: 'icon-btn', type: 'submit', 'aria-label': 'Search' }, icon('search')));
   const drop = searchDropdown(form, input);
   const closeDrop = drop.close;
   $('#topbar').replaceChildren(
@@ -1362,9 +1514,11 @@ async function route() {
     if (p === '/') await viewSubscriptions(view, alive);
     else if (p === '/home') await viewHome(view, alive);
     else if (p === '/explore') await viewExplore(view, alive, q.get('t') || 'news');
+    else if (p === '/watch' && /^(rumble:v[a-z0-9]{3,12}|odysee:[0-9a-f]{40}|bitchute:[A-Za-z0-9]{6,20})$/.test(q.get('v') || '')) await viewWatchSite(view, alive, q.get('v'));
     else if (p === '/watch' && /^[\w-]{11}$/.test(q.get('v') || '')) await viewWatch(view, alive, q.get('v'), parseInt(q.get('t'), 10) || 0, /^[\w-]{10,64}$/.test(q.get('list') || '') ? q.get('list') : '');
     else if (p === '/playlist' && /^[\w-]{10,64}$/.test(q.get('list') || '')) await viewPlaylist(view, alive, q.get('list'));
     else if ((m = /^\/channel\/(UC[\w-]{22})$/.exec(p))) await viewChannel(view, alive, m[1]);
+    else if (p === '/site-channel' && isOther(q.get('id') || '')) await viewSiteChannel(view, alive, q.get('id'));
     else if ((m = /^\/(@|c\/|user\/)([^/]+)(?:\/[a-z]+)?\/?$/.exec(decodeURIComponent(p)))) await openChannelByName(view, alive, m[1], m[2]);
     else if (p === '/channels') viewChannels(view);
     else if (p === '/history') await viewHistory(view, alive);
@@ -1382,6 +1536,56 @@ function pageHead(iconName, text, ...right) {
   document.title = `${text} · YT`;
   return h('div', { class: 'page-head' }, h('h1', {}, icon(iconName), text), right.length ? h('div', { class: 'toolbar' }, right) : null);
 }
+
+// The title row with the site buttons (owner, Dec 1, 2026): Home, Explore, Subscriptions and
+// Channels show the site buttons right after the title. Every one of these titles is as wide as
+// "Subscriptions" (an invisible copy of it underneath sets the width, so this holds with any font
+// or zoom), so the buttons start at the same spot on every page. Narrow screens put them under
+// the title.
+function pageHeadSites(iconName, text, sites, ...right) {
+  document.title = `${text} · YT`;
+  const title = h('h1', { class: 'ph-title' },
+    h('span', { class: 'ph-size', 'aria-hidden': 'true' }, icon('rss'), 'Subscriptions'),
+    h('span', { class: 'ph-now' }, icon(iconName), text));
+  right = right.filter(Boolean);
+  return h('div', { class: 'page-head with-sites' }, h('div', { class: 'ph-left' }, title, sites), right.length ? h('div', { class: 'toolbar' }, right) : null);
+}
+// The site buttons: a box adds or removes a site, the name shows only that site, and one site
+// always stays ticked. `sites()` lists the sites in use on that page (YouTube first); each page
+// remembers its own choice in `skipKey`. The row hides when only one site is in use.
+function siteButtons(sites, skipKey, onChange) {
+  const row = h('div', { class: 'gpick site-row', role: 'group', 'aria-label': 'Sites to show' });
+  const picked = () => { const all = sites(), p = all.filter(k => !(S.settings[skipKey] || []).includes(k)); return p.length ? p : all; };
+  const save = skip => {
+    S.settings[skipKey] = skip; draw(); onChange();
+    saveSetting({ [skipKey]: skip }).catch(() => toast('The choice of sites could not be saved.'));
+  };
+  function draw() {
+    const all = sites(), on = new Set(picked());
+    row.hidden = all.length < 2;
+    put(row, all.map(k => {
+      const isOn = on.has(k), last = isOn && on.size === 1, name = SITE_LABEL[k];
+      const box = h('button', { class: 'box', role: 'checkbox', 'aria-checked': String(isOn),
+        'aria-label': last ? `${name} stays ticked: one site always shows` : `${isOn ? 'Stop showing' : 'Also show'} ${name}`,
+        title: last ? 'One site always stays ticked' : isOn ? `Stop showing ${name}` : `Also show ${name}`,
+        onclick: () => { if (last) return; const skip = S.settings[skipKey] || []; save(isOn ? [...skip, k] : skip.filter(x => x !== k)); } }, isOn ? icon('check') : null);
+      const label = h('button', { class: 'name', title: `Show only ${name}`, onclick: () => save(all.filter(x => x !== k)) }, name);
+      return h('span', { class: `gchip${isOn ? ' on' : ''}` }, box, label);
+    }));
+  }
+  draw();
+  return { row, picked, draw };
+}
+// Explore shows YouTube's picks only: a ticked YouTube button that cannot be changed, and the other
+// sites switched on in Settings beside it, faded and unticked (owner, Dec 1, 2026), so the row
+// looks the same on every page. Shown only while another site is switched on.
+const exploreSiteRow = () => {
+  const tip = 'Explore shows YouTube’s picks only.';
+  const chip = (k, on) => h('span', { class: `gchip locked${on ? ' on' : ' off'}`, title: tip, 'aria-disabled': on ? null : 'true' },
+    h('span', { class: 'box', 'aria-hidden': 'true' }, on ? icon('check') : null), h('span', { class: 'name' }, SITE_LABEL[k]));
+  return h('div', { class: 'gpick site-row', role: 'group', 'aria-label': tip, hidden: !otherSitesOn().length },
+    chip('youtube', true), ...otherSitesOn().map(k => chip(k, false)));
+};
 
 // ---------------- Subscriptions ----------------
 async function viewSubscriptions(view, alive) {
@@ -1416,7 +1620,9 @@ async function viewSubscriptions(view, alive) {
     if (k === 'oldest') return [...items].sort((a, b) => (a.published || 0) - (b.published || 0));
     return [...items].sort((a, b) => (b.published || 0) - (a.published || 0));
   };
-  view.append(pageHead('rss', 'Subscriptions', waitBtn, sortBar), status);
+  // Site buttons on the title row (owner, Dec 1, 2026); they work together with the groups row below.
+  const siteRow = siteButtons(subsSites, 'subsSiteSkip', () => onPick()).row;
+  view.append(pageHeadSites('rss', 'Subscriptions', siteRow, waitBtn, sortBar), status);
   // Groups: the picker row and a quiet line about unassigned channels mixed in.
   const picker = groupsOn() ? groupPicker() : null;
   const mixLine = h('p', { class: 'gmix', hidden: true });
@@ -1639,31 +1845,52 @@ async function viewSubscriptions(view, alive) {
 }
 
 // ---------------- Home ----------------
+// Home (owner, Nov 30, 2026): each site's picks, with a row of site pills like the groups row on
+// Subscriptions. A pill's box adds or takes away that site; its name shows only that site. One site
+// always stays ticked. The row shows only when more than one site is on. Picks are mixed by taking
+// turns, since suggestions have no order worth sorting by.
+const HOME_SITES = [
+  { key: 'youtube', label: 'YouTube', on: () => true, load: force => api(`/home${force ? '?force=1' : ''}`) },
+  ...OTHER_SITES.map(key => ({ key, label: SITE_LABEL[key], on: () => siteOn(key), load: force => api(`/site/picks/${key}${force ? '?force=1' : ''}`) })),
+];
 async function viewHome(view, alive) {
   const resetBtn = h('button', { class: 'btn', onclick: () => confirmBox.hidden = false }, icon('sparkle'), 'Start fresh');
   const refreshBtn = h('button', { class: 'btn', onclick: () => load(true) }, icon('refresh'), 'Refresh');
-  view.append(pageHead('home', 'Home', refreshBtn, resetBtn));
   const confirmBox = h('div', { class: 'confirm', hidden: true },
     h('span', {}, 'Start fresh? YouTube will forget what this app has watched, and Home will stay empty until you watch a video.'),
     h('button', { class: 'btn primary', onclick: async () => { confirmBox.hidden = true; await api('/home/reset', {}); toast('Home will start fresh.'); load(true); } }, 'Start fresh'),
     h('button', { class: 'btn quiet', onclick: () => confirmBox.hidden = true }, 'Cancel'));
+  // Site buttons on the title row (owner, Dec 1, 2026); Home remembers its own choice.
+  const sites = HOME_SITES.filter(s => s.on());
+  const siteBtns = siteButtons(() => sites.map(s => s.key), 'homeSkip', () => load(false));
+  const picked = () => siteBtns.picked().map(k => sites.find(s => s.key === k));
   const note = h('p', { class: 'meta', hidden: true });
   const body = h('div', {}, skeletonGrid());
-  view.append(confirmBox, note, body);
+  view.append(pageHeadSites('home', 'Home', siteBtns.row, refreshBtn, resetBtn), confirmBox, note, body);
+
+  let loadToken = 0;
   async function load(force) {
+    const token = ++loadToken;
     body.replaceChildren(skeletonGrid());
-    let r;
-    try { r = await api(`/home${force ? '?force=1' : ''}`); } catch (err) { if (alive()) body.replaceChildren(errorBox(err, () => load(true))); return; }
-    if (!alive()) return;
-    note.hidden = r.source !== 'mix';
-    note.textContent = 'These are YouTube’s suggestions for the videos you watched recently.';
-    note.className = 'page-head meta';
-    if (!r.items.length) {
+    const want = picked();
+    const got = await Promise.all(want.map(s => s.load(force).then(r => ({ s, items: r.items || [] }), err => ({ s, err }))));
+    if (!alive() || token !== loadToken) return;
+    const failed = got.filter(g => g.err);
+    // One site failing loses only its part; all of them failing shows the error with Try again.
+    if (failed.length === got.length) { body.replaceChildren(errorBox(failed[0].err, () => load(true))); note.hidden = true; return; }
+    note.hidden = !failed.length;
+    note.textContent = failed.length ? `${failed.map(g => g.s.label).join(' and ')} could not be reached just now, so only the others are shown. Refresh tries again.` : '';
+    const lists = got.filter(g => !g.err).map(g => g.items);
+    const items = [], seen = new Set();
+    for (let i = 0; lists.some(l => i < l.length); i++) for (const l of lists) { const v = l[i]; if (v && !seen.has(v.id)) { seen.add(v.id); items.push(v); } }
+    if (!items.length) {
       body.replaceChildren(h('div', { class: 'empty' }, h('h2', {}, 'Nothing here yet'),
-        h('p', {}, 'Once you watch a video, YouTube starts suggesting more like it here, just as youtube.com does after you clear its data.')));
+        h('p', {}, want.some(s => s.key === 'youtube')
+          ? 'Once you watch a video, YouTube starts suggesting more like it here, just as youtube.com does after you clear its data.'
+          : 'These sites have no picks to show right now. Refresh tries again.')));
       return;
     }
-    body.replaceChildren(videoGrid(r.items));
+    body.replaceChildren(videoGrid(items));
   }
   await load(false);
 }
@@ -1674,7 +1901,7 @@ const EXPLORE_TABS = [['news', 'News'], ['sports', 'Sports'], ['live', 'Live'], 
 async function viewExplore(view, alive, topic) {
   if (!EXPLORE_TABS.some(([k]) => k === topic)) topic = 'news';
   const refreshBtn = h('button', { class: 'btn', onclick: () => load(true) }, icon('refresh'), 'Refresh');
-  view.append(pageHead('compass', 'Explore', refreshBtn));
+  view.append(pageHeadSites('compass', 'Explore', exploreSiteRow(), refreshBtn));
   const tabs = h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Explore topics' },
     EXPLORE_TABS.map(([k, label]) => h('button', { role: 'tab', 'aria-selected': String(k === topic), onclick: () => { if (k !== topic) go(`/explore?t=${k}`, { replace: true }); } }, label)));
   const note = h('p', { class: 'meta explore-note' }, 'These are YouTube’s picks for everyone in your region. They are not based on what you watch.');
@@ -1932,6 +2159,226 @@ async function viewWatch(view, alive, id, startAt, listId = '') {
     side.append(h('h2', {}, 'Up Next'), videoGrid(w.related, { compact: true, batch: 40 }));
   }
   if (!side.children.length) side.hidden = true;
+}
+
+// ---------------- Watch page for Rumble, Odysee and BitChute (owner, Nov 30, 2026) ----------------
+// The site's own embedded player, the title, the channel and the same buttons as a YouTube video.
+// Those players can't tell the page how far they got, so there is no resume and no progress bar:
+// opening the video marks it watched. Comments stay on the site (it doesn't let the app read them).
+async function viewWatchSite(view, alive, id) {
+  const label = SITE_LABEL[siteOf(id)];
+  let theaterNow = S.settings.dataSaver ? false : null;
+  const theater = () => theaterNow ?? S.settings.theater;
+  const layout = h('div', { class: `watch${theater() ? ' theater' : ''}` });
+  const playerBox = h('div', { class: 'player' });
+  const info = h('div', { class: 'info' }, h('div', { class: 'skel', style: null }));
+  const side = h('aside', { class: 'side', 'aria-label': 'Up next' });
+  const theaterBtn = h('button', { class: 'icon-btn' });
+  const fsBtn = h('button', { class: 'icon-btn' });
+  const drawTheater = () => {
+    const on = theater();
+    theaterBtn.replaceChildren(icon(on ? 'normal' : 'theater'));
+    theaterBtn.title = on ? 'Default view (t)' : 'Theater mode (t)';
+    theaterBtn.setAttribute('aria-label', on ? 'Default view' : 'Theater mode');
+  };
+  const toggleTheater = () => {
+    if (theaterNow !== null) theaterNow = !theaterNow;
+    else saveSetting({ theater: !theater() });
+    layout.classList.toggle('theater', theater());
+    drawTheater();
+  };
+  const drawFs = () => {
+    const on = document.fullscreenElement === playerBox;
+    fsBtn.replaceChildren(icon(on ? 'fullscreenExit' : 'fullscreen'));
+    fsBtn.title = on ? 'Exit full screen (f)' : 'Full screen (f)';
+    fsBtn.setAttribute('aria-label', on ? 'Exit full screen' : 'Full screen');
+  };
+  const toggleFs = () => {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else playerBox.requestFullscreen?.().catch(() => {});
+  };
+  const titleH = h('h1', {});
+  theaterBtn.addEventListener('click', toggleTheater);
+  fsBtn.addEventListener('click', toggleFs);
+  drawTheater(); drawFs();
+  document.addEventListener('fullscreenchange', drawFs);
+  const onKey = e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input, textarea, select, [contenteditable]')) return;
+    if (e.key === 't') { e.preventDefault(); toggleTheater(); }
+    else if (e.key === 'f') { e.preventDefault(); toggleFs(); }
+  };
+  document.addEventListener('keydown', onKey);
+  onLeave(() => {
+    document.removeEventListener('fullscreenchange', drawFs);
+    document.removeEventListener('keydown', onKey);
+    if (document.fullscreenElement === playerBox) document.exitFullscreen().catch(() => {});
+  });
+  layout.append(h('div', { class: 'player-wrap' }, playerBox, h('div', { class: 'title-row' }, titleH, h('div', { class: 'player-tools' }, theaterBtn, fsBtn))), info, side);
+  view.append(layout);
+  info.firstChild.style.height = '120px';
+
+  let w;
+  try { w = await api(`/site/watch?id=${encodeURIComponent(id)}`); } catch (err) {
+    if (!alive()) return;
+    view.replaceChildren(h('div', { class: 'empty' }, h('h2', {}, `This ${label} video could not be loaded`),
+      h('p', {}, err.message),
+      h('div', { class: 'toolbar' },
+        h('button', { class: 'btn', onclick: () => history.back() }, icon('back'), 'Back'),
+        h('button', { class: 'btn', onclick: route }, icon('refresh'), 'Try again'))));
+    return;
+  }
+  if (!alive()) return;
+  document.title = `${title(w.title)} · YT`;
+  titleH.textContent = title(w.title);
+
+  if (w.upcoming) playerBox.append(h('div', { class: 'fallback' }, h('p', {}, 'This stream has not started yet.'),
+    w.url ? h('div', {}, h('a', { class: 'btn primary', href: w.url }, icon('external'), `Watch on ${label}`)) : null));
+  else {
+    playerBox.append(h('iframe', { src: w.player, title: w.title,
+      allow: 'autoplay; fullscreen; picture-in-picture; encrypted-media', allowfullscreen: true }));
+    // Marked watched the moment it opens, as YouTube videos are.
+    api('/progress', { id, t: 0, title: w.title, channelId: w.channelId, channelName: w.channelName, lengthSeconds: w.lengthSeconds,
+      thumb: w.thumb, url: w.url, embed: w.embed }).catch(() => {});
+  }
+
+  const chan = { id: w.channelId, name: w.channelName, avatar: w.avatar };
+  const actions = [];
+  const tag = w.channelId && groupsOn() ? groupTag(w.channelId, w.channelName) : null;
+  if (tag) { tag.classList.add('big'); tag.classList.toggle('keep-space', !subscribed(w.channelId)); actions.push(tag); }
+  if (w.channelId) {
+    const subBtn = h('button', { class: 'btn', onclick: () => toggleSubscribe(chan, subBtn) });
+    subBtn.dataset.keep = 'fixed-w';
+    setSubBtn(subBtn, chan);
+    lockSubWidth(subBtn, chan);
+    const onSubs = e => { if (e.detail !== w.channelId) return; setSubBtn(subBtn, chan); if (tag) { tag.classList.toggle('keep-space', !subscribed(w.channelId)); fillTag(tag); } };
+    document.addEventListener('subs-changed', onSubs);
+    onLeave(() => document.removeEventListener('subs-changed', onSubs));
+    actions.push(subBtn);
+  }
+  const saveBtn = h('button', { class: 'btn fixed-w', onclick: () => toggleSave(w) });
+  lockWidth(saveBtn, [() => saveBtn.replaceChildren(icon('bookmarkFill'), 'Saved'), () => saveBtn.replaceChildren(icon('bookmark'), 'Save')]);
+  const drawSave = () => { saveBtn.replaceChildren(icon(S.saved.has(id) ? 'bookmarkFill' : 'bookmark'), S.saved.has(id) ? 'Saved' : 'Save'); };
+  drawSave();
+  const onSaved = e => { if (e.detail === id) drawSave(); };
+  document.addEventListener('saved-changed', onSaved);
+  onLeave(() => document.removeEventListener('saved-changed', onSaved));
+  actions.push(saveBtn);
+  if (S.settings.showShareActions && w.url) actions.push(
+    h('button', { class: 'btn', onclick: () => copyText(w.url, 'Link copied') }, icon('link'), 'Copy link'),
+    h('a', { class: 'btn', href: w.url }, icon('external'), label));
+  const moreBtn = h('button', { class: 'icon-btn', 'aria-label': 'More actions' }, icon('more'));
+  moreBtn.addEventListener('click', e => { e.stopPropagation(); if (openMenu?.btn === moreBtn) { closeMenu(); return; } const r = moreBtn.getBoundingClientRect(); showMenu(videoMenu({ ...w, watched: true }, null), { x: r.right - 240, y: r.bottom + 4 }, moreBtn); });
+  actions.push(moreBtn);
+
+  const stats = [];
+  if (S.settings.showViews && w.views) stats.push(views(w.views));
+  if (w.published) stats.push(`Published ${new Date(w.published).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', ...zoneOpt() })}`);
+  const owner = w.channelId
+    ? chanLink(w.channelId, { class: 'owner' }, img(w.avatar), h('div', {}, h('div', { class: 'n' }, w.channelName, sourceMark(id))))
+    : h('div', { class: 'owner' }, img(w.avatar), h('div', {}, h('div', { class: 'n' }, w.channelName, sourceMark(id))));
+  const parts = [
+    stats.length ? h('div', { class: 'stats' }, stats.join(' • ')) : null,
+    h('div', { class: 'owner-row' }, owner, h('div', { class: 'actions' }, actions)),
+  ];
+  // The description, as on YouTube videos (from the video's own site).
+  if (S.settings.showDescription && w.description?.length) {
+    const box = h('div', { class: 'desc clamped' }, richText(w.description));
+    const tog = h('button', { class: 'toggle' }, 'Show more');
+    tog.addEventListener('click', () => { const c = box.classList.toggle('clamped'); tog.textContent = c ? 'Show more' : 'Show less'; });
+    parts.push(h('div', {}, box, tog));
+  }
+  // The other sites' comments stay on the site: Rumble's are behind a bot check the VM doesn't pass,
+  // and Odysee's and BitChute's need their own sign-in or scripts.
+  if (S.settings.showComments && w.url) parts.push(h('div', { class: 'rumble-comments' },
+    h('h2', {}, 'Comments'),
+    h('p', { class: 'meta' }, `${label} doesn’t let this app read its comments, so they can only be read on ${label}.`),
+    h('a', { class: 'btn', href: w.url }, icon('external'), `Read the comments on ${label}`)));
+  info.replaceChildren(...parts.filter(Boolean));
+
+  // Up Next: this channel's other recent videos, then your other channels' newest on the same site
+  // (from what the VM already keeps). These players don't say when a video ends, so nothing plays
+  // by itself; click the next one.
+  if (S.settings.showUpNext && w.related?.length) side.append(h('h2', {}, 'Up Next'), videoGrid(w.related, { compact: true, batch: 40 }));
+  if (!side.children.length) side.hidden = true;
+}
+
+const listWords = a => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} or ${a[a.length - 1]}`);
+
+// ---------------- Channel page for Rumble, Odysee and BitChute (owner, Nov 30, 2026) ----------------
+// Like a YouTube channel page: banner, picture, name, followers, description, Subscribe, the group
+// tag and Block, then the channel's videos, newest first, with More videos for older ones. No extra
+// tabs (those sites don't offer them to the app); a button opens the channel on its own site.
+async function viewSiteChannel(view, alive, id) {
+  view.append(skeletonGrid(8));
+  const label = SITE_LABEL[siteOf(id)];
+  let c;
+  try { c = await api(`/site/channel?id=${encodeURIComponent(id)}`); } catch (err) {
+    if (!alive()) return;
+    view.replaceChildren(h('div', { class: 'empty' }, h('h2', {}, 'This channel could not be opened'), h('p', {}, err.message),
+      h('div', { class: 'toolbar' },
+        h('button', { class: 'btn', onclick: route }, icon('refresh'), 'Try again'),
+        siteChannelUrl(id) ? h('a', { class: 'btn', href: siteChannelUrl(id) }, icon('external'), `Open on ${label}`) : null)));
+    return;
+  }
+  if (!alive()) return;
+  document.title = `${c.name} · YT`;
+  const chan = { id: c.id, name: c.name, avatar: c.avatar };
+  const subBtn = h('button', { class: 'btn', onclick: () => toggleSubscribe(chan, subBtn) });
+  subBtn.dataset.keep = 'fixed-w';
+  setSubBtn(subBtn, chan);
+  lockSubWidth(subBtn, chan);
+  const blockBtn = h('button', { class: 'btn quiet fixed-w' }, icon('block'), S.blocked.some(b => b.id === id) ? 'Unblock' : 'Block');
+  lockWidth(blockBtn, ['Unblock', 'Block'].map(w => () => blockBtn.replaceChildren(icon('block'), w)));
+  blockBtn.addEventListener('click', async () => {
+    if (S.blocked.some(b => b.id === id)) { S.blocked = (await api('/unblock', { id })).blocked; toast(`${c.name} unblocked`); }
+    else await blockChannel(chan);
+    blockBtn.replaceChildren(icon('block'), S.blocked.some(b => b.id === id) ? 'Unblock' : 'Block');
+  });
+  const tag = groupsOn() ? groupTag(c.id, c.name) : null;
+  if (tag) { tag.classList.add('big'); tag.classList.toggle('keep-space', !subscribed(c.id)); }
+  const onSubs = e => { if (e.detail !== c.id) return; setSubBtn(subBtn, chan); if (tag) { tag.classList.toggle('keep-space', !subscribed(c.id)); fillTag(tag); if (!subscribed(c.id) && openMenu?.btn === tag) closeMenu(); } };
+  document.addEventListener('subs-changed', onSubs);
+  onLeave(() => document.removeEventListener('subs-changed', onSubs));
+  const siteBtn = c.url ? h('a', { class: 'btn', href: c.url }, icon('external'), label) : null;
+
+  const seen = new Set();
+  const prep = list => list.filter(v => !seen.has(v.id) && seen.add(v.id)).map(v => ({ ...v, channelId: c.id, channelName: c.name, avatar: '' }));
+  const grid = videoGrid(prep(c.videos));
+  const moreRow = h('div', { class: 'more-row' });
+  let page = 1, more = c.more;
+  const drawMore = () => {
+    if (!more) { moreRow.replaceChildren(); return; }
+    const btn = h('button', { class: 'btn' }, 'More videos');
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        const r = await api(`/site/channel?id=${encodeURIComponent(id)}&page=${page + 1}`);
+        page += 1; more = r.more;
+        grid.add(prep(r.videos));
+      } catch { toast('More videos could not be loaded. Try again in a moment.'); }
+      drawMore();
+    });
+    moreRow.replaceChildren(btn);
+  };
+  drawMore();
+
+  let about = null;
+  if (c.description?.length) {
+    const box = h('div', { class: 'd clamped' }, richText(c.description));
+    const tog = h('button', { class: 'toggle' }, 'Show more');
+    tog.addEventListener('click', () => { const cl = box.classList.toggle('clamped'); tog.textContent = cl ? 'Show more' : 'Show less'; });
+    // Show more only when there is more than about two lines.
+    const long = c.description.reduce((n, r) => n + r.text.length, 0) > 180 || c.description.some(r => /\n/.test(r.text));
+    about = h('div', {}, box, long ? tog : null);
+  }
+  put(view,
+    c.banner && !S.settings.dataSaver ? h('div', { class: 'banner' }, img(c.banner)) : null,
+    h('div', { class: 'chan-head' }, img(c.avatar),
+      h('div', { class: 't' }, h('h1', {}, c.name, sitePill(c.id)), S.settings.showSubscribers && c.followers ? h('div', { class: 'm' }, c.followers) : null, about),
+      h('div', { class: 'toolbar fixed-row' }, tag, subBtn, blockBtn, siteBtn)),
+    S.blocked.some(b => b.id === id) ? h('div', { class: 'notice' }, 'You blocked this channel, so its videos are hidden everywhere else.') : null,
+    c.videos.length ? grid : h('div', { class: 'empty' }, h('h2', {}, 'No videos here yet'), h('p', {}, `${label} lists no videos for this channel.`)),
+    moreRow);
 }
 
 // Playlists: the first page is kept for this visit, so moving through one doesn't
@@ -2200,16 +2647,30 @@ async function viewChannel(view, alive, id) {
 
 // ---------------- Channels ----------------
 function viewChannels(view) {
-  const filter = h('input', { class: 'filter', type: 'search', placeholder: 'Search your channels', 'aria-label': 'Search your channels' });
-  const count = h('span', { class: 'meta' });
+  // The Channels page (owner, Dec 1, 2026): the site buttons on the title row, then one search
+  // bar centered under it. With groups on, a section at the bar's left picks the group ("All
+  // groups" first). The bar searches only the cards on screen (the ticked sites and the picked
+  // group), and the empty bar says how many those are. Channels are added by using the app
+  // (Subscribe on a channel page, or a link pasted into the top bar), so there is no add box here.
+  const filter = h('input', { type: 'search', 'aria-label': 'Search your channels', autocomplete: 'off' });
+  const count = h('span', { class: 'cbar-count', 'aria-live': 'polite' });
   const grid = h('div', { class: 'chan-grid' });
-  // With groups on: a group filter, checkboxes on the tiles, and Add to / Remove from group.
+  // With groups on: the group section, checkboxes on the tiles, and Add to / Remove from group.
   const on = groupsOn();
   let which = new URLSearchParams(location.search).get('group') || 'all';
   const chosen = new Set();
-  const groupSel = h('select', { class: 'input', 'aria-label': 'Show channels in' });
+  const groupSel = h('select', { 'aria-label': 'Search in' });
+  const sizer = h('span', { class: 'bs-sizer', 'aria-hidden': 'true' });
   const bulk = h('div', { class: 'gbulk', hidden: true });
-  view.append(pageHead('users', 'Channels', count), h('div', { class: 'chan-tools' }, filter, on ? groupSel : null), bulk, grid);
+  const sites = siteButtons(subsSites, 'chanSiteSkip', () => { freshList(); draw(); });
+  // A click anywhere in the bar outside the group section goes to the text box (a <label> would
+  // send it to the first control inside, the group menu).
+  const bar = h('div', { class: 'cbar', onclick: e => { if (!e.target.closest('.bar-sec') && e.target !== filter) filter.focus(); } },
+    on ? h('span', { class: 'bar-sec' }, groupSel, icon('chevronDown'), sizer) : null,
+    icon('search'), filter, count);
+  // The bar sits on the title row, on the right like the other pages' tools (owner, Dec 1, 2026).
+  view.append(pageHeadSites('users', 'Channels', sites.row, bar), bulk, grid);
+  const siteShown = id => sites.picked().includes(siteOf(id));
   // Cards stay where they are until you pick another list (owner, Nov 29, 2026): a channel
   // unsubscribed here keeps its card, dimmed, with a Subscribe button, and a channel moved out of
   // the group being viewed stays too. Leaving the page, reloading, typing in the filter or picking
@@ -2222,9 +2683,9 @@ function viewChannels(view) {
   const groupsHere = id => (isGone(id) ? (gone.get(id).groups || []).filter(g => groupById(g)) : groupsOf(id));
   const visible = () => {
     const q = filter.value.trim().toLowerCase();
-    const pool = [...S.subs, ...[...gone.values()].filter(g => !subscribed(g.id))]
+    const pool = [...shownSubs(), ...[...gone.values()].filter(g => !subscribed(g.id))]
       .sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
-    const list = pool.filter(s => shown.has(s.id) || ((!q || s.name.toLowerCase().includes(q))
+    const list = pool.filter(s => shown.has(s.id) || ((!q || s.name.toLowerCase().includes(q)) && siteShown(s.id)
       && (!on || which === 'all' || (which === 'unassigned' ? !groupsHere(s.id).length : groupsHere(s.id).includes(which)))));
     for (const s of list) shown.add(s.id);
     return list;
@@ -2232,10 +2693,14 @@ function viewChannels(view) {
   const drawSel = () => {
     if (!on) return;
     if (which !== 'all' && which !== 'unassigned' && !groupById(which)) which = 'all';
-    put(groupSel, h('option', { value: 'all' }, 'All channels'),
-      S.groups.map(g => h('option', { value: g.id }, `${g.name} (${S.subs.filter(s => groupsOf(s.id).includes(g.id)).length})`)),
-      h('option', { value: 'unassigned' }, `Unassigned (${unassignedCount()})`));
+    const here = shownSubs().filter(s => siteShown(s.id));
+    put(groupSel, h('option', { value: 'all' }, 'All groups'),
+      S.groups.map(g => h('option', { value: g.id }, `${g.name} (${here.filter(s => groupsOf(s.id).includes(g.id)).length})`)),
+      h('option', { value: 'unassigned' }, `Unassigned (${here.filter(s => !groupsOf(s.id).length).length})`));
     groupSel.value = which;
+    // A menu is as wide as its longest choice; this one is as wide as the choice shown.
+    sizer.textContent = groupSel.selectedOptions[0]?.textContent || '';
+    requestAnimationFrame(() => { groupSel.style.width = `${Math.ceil(sizer.getBoundingClientRect().width) + 22}px`; });
   };
   // The selection row (owner, Nov 28): Select all / Clear selection, then one action per thing a
   // card has: Group (puts the ticked channels in exactly that group, or none), Level, Unsubscribe.
@@ -2255,13 +2720,18 @@ function viewChannels(view) {
       } });
       draw();
     };
-    const items = S.groups.map(g => ({ icon: 'tag', label: g.name, oneLine: true, run: () => apply(g.id, g.name).catch(err => toast(err.message)) }));
-    items.push('-', { icon: 'x', label: 'No group', run: () => apply('', '').catch(err => toast(err.message)) });
+    const n = ids.length, chans = `${n} channel${n === 1 ? '' : 's'}`;
+    const putIn = (gid, name) => askFirst(ids,
+      gid ? `Put ${chans} in ${name}? They will leave the groups they are in now.` : `Take ${chans} out of all their groups?`,
+      gid ? `Put ${n} in ${name}` : `Take ${n} out of their groups`,
+      () => apply(gid, name).catch(err => toast(err.message)));
+    const items = S.groups.map(g => ({ icon: 'tag', label: g.name, oneLine: true, run: () => putIn(g.id, g.name) }));
+    items.push('-', { icon: 'x', label: 'No group', run: () => putIn('', '') });
     items.push({ icon: 'plus', label: 'New group…', run: () => {
       const inp = h('input', { class: 'input', maxlength: 50, placeholder: 'New group name', 'aria-label': 'New group name' });
       const box = h('div', { class: 'menu gmenu' }, h('form', { class: 'gm-new', onsubmit: async e => {
         e.preventDefault(); const name = inp.value.trim(); if (!name) return;
-        try { const res = await api('/groups/add', { name }); S.groups = res.groups; groupsListChanged(); closeMenu(); await apply(res.group.id, res.group.name); } catch (err) { toast(err.message); }
+        try { const res = await api('/groups/add', { name }); S.groups = res.groups; groupsListChanged(); closeMenu(); putIn(res.group.id, res.group.name); } catch (err) { toast(err.message); }
       } }, inp, h('button', { class: 'btn', type: 'submit' }, 'Add')));
       placeMenu(box, placeAt(btn));
       openMenu = { el: box, btn };
@@ -2281,14 +2751,25 @@ function viewChannels(view) {
         draw();
       } catch (err) { toast(err.message); }
     };
-    showMenu([{ icon: 'refresh', label: 'Automatic', run: () => set('') }, '-',
-      ...LV.levels.map(l => ({ icon: null, label: `${l.name} · ${EVERY[l.key]}`, run: () => set(l.key) }))], placeAt(btn), btn);
+    const n = ids.length;
+    const ask = key => askFirst(ids,
+      key ? `Pin ${n} channels to ${levelName(key)}, checked ${EVERY[key]}?` : `Set ${n} channels back to Automatic?`,
+      key ? `Pin ${n} to ${levelName(key)}` : `Set ${n} to Automatic`, () => set(key));
+    showMenu([{ icon: 'refresh', label: 'Automatic', run: () => ask('') }, '-',
+      ...LV.levels.map(l => ({ icon: null, label: `${l.name} · ${EVERY[l.key]}`, run: () => ask(l.key) }))], placeAt(btn), btn);
   };
   // Unsubscribing from the ticked channels asks first only for a big change, more than 20
   // channels (owner, Nov 29): the cards stay on screen with their ticks, so the same button,
   // now Subscribe, takes it back.
   const BIG_CHANGE = 20;
   let confirmUnsub = false;
+  // Group and Level on more than one ticked channel ask first, in the selection row (owner, Dec 1,
+  // 2026, after putting every channel in one group by mistake): { text, label, run }.
+  let asking = null;
+  const askFirst = (ids, text, label, run) => {
+    if (ids.length < 2) { run(); return; }
+    confirmUnsub = false; asking = { text, label, run }; drawBulk(visible());
+  };
   const unsubscribeChosen = async () => {
     const chans = S.subs.filter(x => chosen.has(x.id));
     try {
@@ -2304,7 +2785,7 @@ function viewChannels(view) {
       drawRail(); markSubscribed(); draw();
     } catch (err) { toast(`Could not subscribe again: ${err.message}`); }
   };
-  const clearChosen = () => { chosen.clear(); confirmUnsub = false; draw(); };
+  const clearChosen = () => { chosen.clear(); confirmUnsub = false; asking = null; draw(); };
   function drawBulk(list) {
     bulk.hidden = false;
     const none = !chosen.size;
@@ -2317,16 +2798,20 @@ function viewChannels(view) {
     const unsubBtn = allGone
       ? h('button', { class: 'btn primary swap', onclick: resubscribeChosen }, ...swapWords('Subscribe', 'Unsubscribe'))
       : h('button', { class: 'btn swap', disabled: none, onclick: () => {
-        if (subsOn > BIG_CHANGE) { confirmUnsub = true; drawBulk(list); } else unsubscribeChosen();
+        if (subsOn > BIG_CHANGE) { asking = null; confirmUnsub = true; drawBulk(list); } else unsubscribeChosen();
       } }, ...swapWords('Unsubscribe', 'Subscribe'));
     put(bulk,
       h('span', { class: 'meta' }, none ? 'Tick channels to change several at once' : `${chosen.size} selected`),
       // Clear selection shows as soon as one channel is ticked (owner, Nov 29). The row is lined up
       // on the right, so it sits after Select all: when Select all goes away, Clear selection and
       // the buttons after it stay where they are. Esc does the same.
-      allOn ? null : h('button', { class: 'btn quiet', onclick: () => { list.forEach(x => chosen.add(x.id)); confirmUnsub = false; draw(); } }, 'Select all'),
+      allOn ? null : h('button', { class: 'btn quiet', onclick: () => { list.forEach(x => chosen.add(x.id)); confirmUnsub = false; asking = null; draw(); } }, 'Select all'),
       !none ? h('button', { class: 'btn quiet', title: 'Clear selection (Esc)', onclick: clearChosen }, 'Clear selection') : null,
       groupBtn, levelBtn, unsubBtn,
+      asking && subsOn ? h('div', { class: 'confirm' },
+        h('span', {}, asking.text),
+        h('button', { class: 'btn primary', onclick: () => { const go = asking.run; asking = null; drawBulk(list); go(); } }, asking.label),
+        h('button', { class: 'btn quiet', onclick: () => { asking = null; drawBulk(list); } }, 'Cancel')) : null,
       confirmUnsub && subsOn ? h('div', { class: 'confirm' },
         h('span', {}, `Unsubscribe from ${subsOn} channels? That is a big change. The cards stay on this page until you leave it, so you can still subscribe again, and their videos are kept for 30 days.`),
         h('button', { class: 'btn danger', onclick: unsubscribeChosen }, `Unsubscribe from ${subsOn}`),
@@ -2336,7 +2821,7 @@ function viewChannels(view) {
   // field takes Esc first.
   const onEsc = e => {
     if (e.key !== 'Escape' || openMenu || !chosen.size || e.target.closest?.('input, textarea, select')) return;
-    if (confirmUnsub) { confirmUnsub = false; drawBulk(visible()); return; }
+    if (confirmUnsub || asking) { confirmUnsub = false; asking = null; drawBulk(visible()); return; }
     clearChosen();
   };
   document.addEventListener('keydown', onEsc, true);
@@ -2374,7 +2859,11 @@ function viewChannels(view) {
     drawSel();
     const list = visible();
     for (const id of [...chosen]) if (!subscribed(id) && !isGone(id)) chosen.delete(id);
-    count.textContent = `${list.filter(s => subscribed(s.id)).length} of ${S.subs.length} channels`;
+    // The empty bar says how many channels it searches; while typing, the bar's end shows how many match.
+    const pool = shownSubs().filter(s => siteShown(s.id) && (!on || which === 'all' || (which === 'unassigned' ? !groupsOf(s.id).length : groupsOf(s.id).includes(which)))).length;
+    const where = on && which !== 'all' ? ` in ${which === 'unassigned' ? 'Unassigned' : groupById(which)?.name || 'this group'}` : '';
+    filter.placeholder = `Search ${pool.toLocaleString('en-US')} channel${pool === 1 ? '' : 's'}${where}`;
+    count.textContent = filter.value.trim() ? `${list.filter(s => subscribed(s.id)).length} of ${pool.toLocaleString('en-US')}` : '';
     drawBulk(list);
     grid.replaceChildren(...list.map(s => {
       const out = isGone(s.id);
@@ -2393,7 +2882,7 @@ function viewChannels(view) {
         draw();
       });
       const tick = h('button', { class: 'tick', role: 'checkbox', 'aria-checked': String(chosen.has(s.id)), 'aria-label': `Select ${s.name}`,
-        onclick: () => { if (chosen.has(s.id)) chosen.delete(s.id); else chosen.add(s.id); confirmUnsub = false; draw(); } }, chosen.has(s.id) ? icon('check') : null);
+        onclick: () => { if (chosen.has(s.id)) chosen.delete(s.id); else chosen.add(s.id); confirmUnsub = false; asking = null; draw(); } }, chosen.has(s.id) ? icon('check') : null);
       // An unsubscribed card keeps its group and level in view, greyed and fixed, so nothing moves.
       const names = out ? groupsHere(s.id).map(g => groupById(g).name) : [];
       const tag = !on ? null : out
@@ -2402,8 +2891,9 @@ function viewChannels(view) {
       let lvl = levelLine(s);
       if (out && lvl) { lvl.disabled = true; lvl.removeAttribute('title'); }
       return h('div', { class: `chan-tile${chosen.has(s.id) ? ' chosen' : ''}${out ? ' gone' : ''}` }, tick,
-        h('a', { class: 'pic', href: `/channel/${s.id}`, 'data-link': true, 'aria-label': s.name }, img(s.avatar)),
-        h('a', { class: 'n', href: `/channel/${s.id}`, 'data-link': true }, s.name),
+        chanLink(s.id, { class: 'pic', 'aria-label': s.name }, img(s.avatar)),
+        chanLink(s.id, { class: 'n' }, s.name),
+        moreThanOneSite() ? sitePill(s.id) : null,
         tag, lvl, btn);
     }));
   }
@@ -2780,6 +3270,9 @@ function viewSettings(view) {
       range('perChannel', 'Videos per channel', 1, 25, 'Subscriptions shows up to this many of each channel’s newest videos.'),
       select('maxAgeDays', 'Only show videos from the last', [[0, 'Any time'], [3, '3 days'], [7, 'week'], [14, '2 weeks'], [30, 'month'], [90, '3 months']], 'Older videos are left out of Subscriptions.'),
       checkAll),
+    // Other sites (owner, Nov 30, 2026): one switch each; the Channels page's box adds their channels.
+    section('Sites', 'Search looks on YouTube only. To follow a channel from Rumble, Odysee or BitChute, paste its link into the search bar and choose Subscribe on its page. Their videos join Subscriptions, and their picks can appear on Home. When a site is off, its channels and videos are hidden and not checked, but your subscriptions there are kept.',
+      sw('rumble', 'Rumble'), sw('odysee', 'Odysee'), sw('bitchute', 'BitChute')),
     section('Data saver', null,
       sw('dataSaver', 'Data saver', 'Uses less data, for example on a phone’s mobile connection. Thumbnails are smaller, channel banners are left out, the next video never starts automatically, and the player is smaller, so YouTube usually picks a lower quality. To choose an exact quality, use the gear button in the player. When this is off, theater mode comes back.')),
     section('Appearance', null,
@@ -2835,7 +3328,7 @@ function viewSettings(view) {
       h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, 'Start fresh'), h('div', { class: 'd' }, 'Makes YouTube forget what you have watched in this app. It is like clearing youtube.com’s data in your browser.')), h('button', { class: 'btn', onclick: () => freshBox.hidden = false }, icon('sparkle'), 'Start fresh')),
       freshBox, h('div', { style: null })),
     section('Data', null,
-      h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, 'Feed status'), h('div', { class: 'd' }, `You subscribe to ${S.subs.length.toLocaleString('en-US')} channels${st.lastUpdated ? `, and the last check was ${ago(st.lastUpdated)}` : ''}.${st.pace ? ` By how busy they are: ${paceWords(st.pace)}.` : ''}${failing.length ? ` ${failing.length === 1 ? 'One channel' : `${failing.length} channels`} could not be read: ${failing.slice(0, 5).map(f => f.name).join(', ')}${failing.length > 5 ? ', and more' : ''}.` : ''}`))),
+      h('div', { class: 'row' }, h('div', { class: 'l' }, h('div', {}, 'Feed status'), h('div', { class: 'd' }, `You subscribe to ${shownSubs().length.toLocaleString('en-US')} channels${st.lastUpdated ? `, and the last check was ${ago(st.lastUpdated)}` : ''}.${st.pace ? ` By how busy they are: ${paceWords(st.pace)}.` : ''}${failing.length ? ` ${failing.length === 1 ? 'One channel' : `${failing.length} channels`} could not be read: ${failing.slice(0, 5).map(f => f.name).join(', ')}${failing.length > 5 ? ', and more' : ''}.` : ''}`))),
       ...dataRows()),
     S.https.available ? notSecureBox() : null,
     h('p', { class: 'meta' }, `LibreHost YT ${S.version}`)));
@@ -2857,9 +3350,10 @@ function checkAllRow() {
   };
   function draw() {
     const st = S.feed || {};
-    const n = S.subs.length;
+    const n = shownSubs().length;
     const mins = Math.max(1, Math.ceil(n * (st.manualPerChannelMs || 4500) / 60000));
-    const what = `Asks YouTube about all ${n.toLocaleString('en-US')} of your channels now, one at a time, which takes about ${mins} minute${mins === 1 ? '' : 's'}. Many checks in a row are what YouTube watches for, so this can be used once a day. You rarely need it, because your channels are checked in the background anyway.`;
+    const asked = ['youtube', ...OTHER_SITES].filter(k => shownSubs().some(s => siteOf(s.id) === k)).map(k => SITE_LABEL[k]);
+    const what = `Asks ${listWords(asked.length ? asked : ['YouTube']).replace(/ or ([^,]+)$/, ' and $1')} about all ${n.toLocaleString('en-US')} of your channels now, one at a time, which takes about ${mins} minute${mins === 1 ? '' : 's'}. Many checks in a row are what YouTube watches for, so this can be used once a day. You rarely need it, because your channels are checked in the background anyway.`;
     if (st.running) {
       btn.disabled = true;
       desc.textContent = `Checking all your channels now: ${(st.done || 0).toLocaleString('en-US')} of ${(st.total || n).toLocaleString('en-US')} done. New videos go to Subscriptions as they are found.`;

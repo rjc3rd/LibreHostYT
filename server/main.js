@@ -18,6 +18,8 @@ import * as starter from './starter.js';
 import * as importer from './importer.js';
 import * as netguard from './netguard.js';
 import * as updates from './updates.js';
+import { SITES, reader, siteOn, byAddress } from './sites.js';
+import { isChannel, isVideo, isOther, siteOf } from './ids.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -84,7 +86,7 @@ const csp = host => [
   "default-src 'self'",
   "img-src 'self' data: https://i.ytimg.com https://*.ggpht.com https://*.googleusercontent.com",
   "script-src 'self' https://www.youtube.com https://s.ytimg.com",
-  "frame-src https://www.youtube.com https://www.youtube-nocookie.com",
+  "frame-src https://www.youtube.com https://www.youtube-nocookie.com https://rumble.com https://odysee.com https://www.bitchute.com",
   "style-src 'self'",
   `connect-src 'self'${host ? ` https://${host}:${CHECK_PORT}` : ''}`,
   "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
@@ -123,6 +125,14 @@ function markWatched(items) {
 
 // ---- Home: YouTube's own picks, or a mix of Up Next lists as a fallback ----
 let homeCache = { at: 0, items: [], source: '' };
+// Each other site's picks for Home: { at, items } per site.
+const sitePicks = new Map();
+// Other sites' channel pages: '<id>|<page>' -> { at, page }, at most 100.
+const siteChannels = new Map();
+// Videos opened from a link pasted into the top bar (owner, Dec 1, 2026), so their watch page finds
+// them without asking the site again; the 50 most recent are kept.
+const pastedVideos = new Map();
+const pickedVideo = id => sitePicks.get(siteOf(id))?.items.find(x => x.id === id);
 
 // Home's and Explore's Refresh buttons ask the VM, and the VM asks YouTube at most once every 5
 // minutes; clicks in between quietly get what it already has (owner, Nov 28, 2026: no message,
@@ -272,6 +282,18 @@ async function api(req, url, body) {
       .filter(x => x.videos.length || x.playlists.length);
     return { sections, at: r.at };
   }
+  // The other sites' picks for Home (owner, Nov 30, 2026): asked at most every 15 minutes, and
+  // Refresh asks again only after 5 (like YouTube's Home); a failure shows as an empty part.
+  if (m === 'GET' && (match = /^\/site\/picks\/(rumble|odysee|bitchute)$/.exec(p))) {
+    const site = match[1];
+    if (!siteOn(site)) return { items: [], at: 0 };
+    const hit = sitePicks.get(site) || { at: 0, items: [] };
+    const age = Date.now() - hit.at;
+    if (!hit.at || age > 15 * 60 * 1000 || (q.get('force') === '1' && age > FORCE_MIN_MS)) sitePicks.set(site, { at: Date.now(), items: await SITES[site].picks() });
+    const got = sitePicks.get(site);
+    const subs = new Map(library.subscriptions().map(s => [s.id, s]));
+    return { items: filterList(got.items, { keepWatched: false }).map(v => ({ ...v, avatar: subs.get(v.channelId)?.avatar || v.avatar || '' })), at: got.at };
+  }
   if (m === 'POST' && p === '/home/reset') {
     await youtube.resetVisitor();
     homeCache = { at: 0, items: [], source: '' };
@@ -375,7 +397,7 @@ async function api(req, url, body) {
   if (m === 'POST' && p === '/levels/pin') {
     // One channel ({ id }) or several ({ ids }, from the Channels page's selection).
     const ids = Array.isArray(body.ids) ? body.ids.slice(0, 5000) : [body.id];
-    if (!ids.length || !ids.every(x => ID.test(x || ''))) throw httpError(400, 'That is not a valid channel ID.');
+    if (!ids.length || !ids.every(x => isChannel(x || ''))) throw httpError(400, 'That is not a valid channel ID.');
     if (body.level && !feed.LEVELS.some(l => l.key === body.level)) throw httpError(400, 'That level does not exist.');
     const out = feed.pinLevels(ids, body.level || '');
     return Array.isArray(body.ids) ? { items: out } : out[body.id];
@@ -383,7 +405,7 @@ async function api(req, url, body) {
   // Several at once from the Channels page; their videos are kept 30 days like any unsubscribe,
   // so Undo (subscribe-many) brings everything back without asking YouTube.
   if (m === 'POST' && p === '/unsubscribe-many') {
-    const ids = Array.isArray(body.ids) ? body.ids.filter(x => ID.test(x || '')).slice(0, 5000) : [];
+    const ids = Array.isArray(body.ids) ? body.ids.filter(x => isChannel(x || '')).slice(0, 5000) : [];
     const had = new Map(library.subscriptions().map(x => [x.id, x.groups || []]));
     const list = library.unsubscribeMany(ids);
     for (const id of ids) feed.forget(id, had.get(id));
@@ -394,13 +416,92 @@ async function api(req, url, body) {
     return { subscriptions: library.subscribeMany(chans) };
   }
   if (m === 'POST' && p === '/subscribe') {
-    if (!ID.test(body.id)) throw httpError(400, 'That is not a valid channel ID.');
+    if (!isChannel(body.id)) throw httpError(400, 'That is not a valid channel ID.');
     // A brand-new channel arrives in no group (owner, Nov 26); one unsubscribed in the last 30
     // days gets its groups back with its videos (owner, Nov 28).
     const back = body.groups?.length ? body.groups : feed.goneGroups(body.id);
     const list = library.subscribe({ ...body, groups: back });
     feed.checkChannel(body.id).catch(() => {});
     return { subscriptions: list };
+  }
+  // Rumble, Odysee and BitChute (owner, Nov 30, 2026): add a channel by its address. The site is
+  // known from the address; the VM reads the channel once, which checks that it exists and brings
+  // its newest videos into the feed in the same step.
+  if (m === 'POST' && p === '/sites/add') {
+    const site = byAddress(body.address);
+    if (!site) throw httpError(400, 'That is not a channel address from Rumble, Odysee or BitChute. Copy it from the channel’s page; it looks like rumble.com/c/Name, odysee.com/@Name or bitchute.com/channel/Name.');
+    const label = SITES[site].LABEL;
+    if (!siteOn(site)) throw httpError(400, `${label} is switched off. Turn it on in Settings → Sites first.`);
+    const c = await SITES[site].add(body.address);
+    const known = library.subscriptions().find(s => s.id.toLowerCase() === c.id.toLowerCase());
+    if (known) { feed.fromSite(known.id, c.videos); return { subscriptions: library.subscriptions(), channel: { id: known.id, name: known.name }, already: true }; }
+    const list = library.subscribe({ id: c.id, name: c.name, avatar: c.avatar, groups: feed.goneGroups(c.id) });
+    feed.fromSite(c.id, c.videos);
+    return { subscriptions: list, channel: { id: c.id, name: c.name, site: label } };
+  }
+  // A Rumble, Odysee or BitChute link pasted into the top bar (owner, Dec 1, 2026): the page to open
+  // for it, a channel's page in the app or a video's watch page. Nothing is subscribed.
+  if (m === 'GET' && p === '/site/open') {
+    const link = String(q.get('url') || '').trim().slice(0, 1000);
+    for (const [key, mod] of Object.entries(SITES)) {
+      if (!new RegExp(`^(https?://)?([a-z]+\\.)?${key}\\.com/`, 'i').test(link)) continue;
+      if (!siteOn(key)) throw httpError(400, `${mod.LABEL} is switched off in Settings → Sites, so its links don’t open here.`);
+      const r = await mod.open(link);
+      if (!r) throw httpError(400, `That ${mod.LABEL} link isn’t a channel or a video, so the app can’t open it.`);
+      if (r.kind === 'channel') {
+        const known = library.subscriptions().find(x => x.id.toLowerCase() === r.id.toLowerCase());
+        return { path: `/site-channel?id=${encodeURIComponent(known?.id || r.id)}` };
+      }
+      pastedVideos.delete(r.video.id); pastedVideos.set(r.video.id, r.video);
+      while (pastedVideos.size > 50) pastedVideos.delete(pastedVideos.keys().next().value);
+      return { path: `/watch?v=${encodeURIComponent(r.video.id)}` };
+    }
+    throw httpError(400, 'That link isn’t from YouTube, Rumble, Odysee or BitChute, so the app can’t open it.');
+  }
+  // Another site's channel page inside the app (owner, Nov 30, 2026): its details and one page of
+  // videos, kept 15 minutes. Opening a followed channel's first page also brings its newest videos
+  // into the feed, with no extra request.
+  if (m === 'GET' && p === '/site/channel') {
+    const id = q.get('id') || '';
+    if (!isChannel(id) || !isOther(id)) throw httpError(400, 'That is not a valid channel ID.');
+    const mod = reader(id);
+    if (!siteOn(siteOf(id))) throw httpError(400, `${mod.LABEL} is switched off. Turn it on in Settings → Sites to open its channels here.`);
+    const page = Math.min(500, Math.max(1, parseInt(q.get('page'), 10) || 1));
+    const key = `${id}|${page}`;
+    let c = siteChannels.get(key);
+    if (!c || Date.now() - c.at > 15 * 60 * 1000) {
+      c = { at: Date.now(), page: await mod.channelPage(id, page) };
+      siteChannels.set(key, c);
+      while (siteChannels.size > 100) siteChannels.delete(siteChannels.keys().next().value);
+      if (page === 1 && library.subscriptions().some(s => s.id === id)) {
+        try { feed.fromSite(id, c.page.videos); library.updateChannelInfo(id, { name: c.page.name, avatar: c.page.avatar }); } catch (err) { console.error(`site channel: ${err.message}`); }
+      }
+    }
+    const hist = library.history();
+    return { ...c.page, site: siteOf(id), siteLabel: mod.LABEL, page,
+      videos: c.page.videos.map(v => ({ ...v, channelId: id, channelName: c.page.name, ...(hist[v.id] ? { watched: true, progress: hist[v.id].progress } : {}) })) };
+  }
+  // A video from another site for the watch page: from the feed or Home's picks (no request), else
+  // from History or Saved with one request to the site. The description costs one request (kept an
+  // hour); if the site doesn't answer, only the description is missing.
+  if (m === 'GET' && p === '/site/watch') {
+    const id = q.get('id') || '';
+    if (!isVideo(id) || !isOther(id)) throw httpError(400, 'That is not a valid video ID.');
+    const mod = reader(id);
+    let v = feed.findVideo(id) || pickedVideo(id) || pastedVideos.get(id) || [...siteChannels.values()].map(c => c.page.videos.find(x => x.id === id)).find(Boolean);
+    const h = library.history()[id];
+    const s = library.saved().find(x => x.id === id);
+    if (!v?.embed) {
+      const old = h || s;
+      if (!old) throw httpError(404, `This ${mod.LABEL} video is no longer in your feed, and the app has nothing saved about it. Open it on ${mod.LABEL} instead.`);
+      const info = await mod.videoInfo(id, old);
+      v = { ...info, id, channelName: info.channelName || old.channelName, channelId: info.channelId || old.channelId || '' };
+    }
+    const sub = library.subscriptions().find(x => x.id === v.channelId);
+    const description = settings.get().showDescription ? await mod.description(v) : [];
+    const related = settings.get().showUpNext ? filterList(feed.siteUpNext(id, v.channelId)).slice(0, 20) : [];
+    return { ...v, site: siteOf(id), siteLabel: mod.LABEL, player: mod.player(v), channelName: sub?.name || v.channelName, avatar: sub?.avatar || v.avatar || '',
+      channelUrl: mod.channelUrl(v.channelId), progress: h?.progress || 0, watched: !!h, description, related };
   }
   if (m === 'POST' && p === '/unsubscribe') {
     const had = library.subscriptions().find(x => x.id === body.id)?.groups || [];
@@ -431,13 +532,13 @@ async function api(req, url, body) {
   if (m === 'POST' && p === '/unblock') return { blocked: library.unblock(body.id) };
 
   if (m === 'POST' && p === '/progress') {
-    if (!VID.test(body.id)) throw httpError(400, 'That is not a valid video ID.');
+    if (!isVideo(body.id)) throw httpError(400, 'That is not a valid video ID.');
     return { entry: library.recordProgress(body, settings.get().rememberHistory) };
   }
   if (m === 'POST' && p === '/watched') { library.setWatched(body.id, !!body.watched, body); return { ok: true }; }
   if (m === 'GET' && p === '/history') {
     const list = Object.values(library.history()).sort((a, b) => b.watchedAt - a.watchedAt);
-    return { items: list.map(h => ({ ...h, thumb: `https://i.ytimg.com/vi/${h.id}/mqdefault.jpg` })) };
+    return { items: list.map(h => ({ ...h, thumb: isOther(h.id) ? h.thumb || '' : `https://i.ytimg.com/vi/${h.id}/mqdefault.jpg` })) };
   }
   if (m === 'POST' && p === '/history/forget') { library.forget(body.id); return { ok: true }; }
   if (m === 'POST' && p === '/history/clear') { library.clearHistory(); return { ok: true }; }
@@ -495,7 +596,7 @@ function serveStatic(req, res, url) {
     return true;
   }
   // App routes all load the same page; the browser script draws the view.
-  if (/^\/(|home|explore|watch|playlist|channel\/UC[\w-]{22}|channels|history|saved|search|settings|certificate)$/.test(url.pathname)
+  if (/^\/(|home|explore|watch|playlist|channel\/UC[\w-]{22}|site-channel|channels|history|saved|search|settings|certificate)$/.test(url.pathname)
     || /^\/(@|%40|c\/|user\/)[^/]{1,300}(\/[a-z]{1,20})?\/?$/.test(url.pathname)) {
     sendFile(res, path.join(PUBLIC, 'index.html'), 'no-cache');
     return true;

@@ -8,6 +8,8 @@ import * as youtube from './youtube.js';
 import * as library from './library.js';
 import * as settings from './settings.js';
 import * as channels from './channels.js';
+import { reader, siteOn } from './sites.js';
+import { isOther, siteOf } from './ids.js';
 
 const MANUAL_COOLDOWN_MS = 24 * 60 * 60 * 1000;   // "Check all channels now": once a day
 const MANUAL_PAUSE_MS = 3000;                      // between channels during that full check
@@ -43,7 +45,12 @@ function unitOf(age) {
   return 31536000;
 }
 
+// Rumble, Odysee and BitChute channels are read only while their site is switched on in Settings
+// (owner, Nov 30, 2026).
+const checkable = id => siteOn(siteOf(id));
+
 export async function checkChannel(id) {
+  if (isOther(id)) return checkOther(id);
   let vids, via = 'page';
   try {
     vids = await youtube.channelVideos(id);
@@ -61,6 +68,42 @@ export async function checkChannel(id) {
   merge(id, vids, via);
   await fillPicture(library.subscriptions().find(s => s.id === id));
 }
+
+// A Rumble, Odysee or BitChute channel: its newest videos, and its name and picture when they changed.
+async function checkOther(id) {
+  let c;
+  try { c = await reader(id).channel(id); if (!c.videos.length) throw new Error('no videos found'); }
+  catch (err) {
+    const data = feedData();
+    const prev = data.channels[id] || { videos: [] };
+    data.channels[id] = { ...prev, checkedAt: Date.now(), error: err.message.slice(0, 200), fails: (prev.fails || 0) + 1 };
+    store.saveSoon('feed', data, FEED_SAVE_MS);
+    return;
+  }
+  merge(id, c.videos, 'site');
+  library.updateChannelInfo(id, { name: c.name, avatar: c.avatar });
+}
+// One video from the feed by its id (the other sites' watch page needs no request for these).
+export function findVideo(id) {
+  for (const ch of Object.values(feedData().channels)) { const v = ch.videos?.find(x => x.id === id); if (v) return v; }
+  return null;
+}
+// Up Next for a Rumble, Odysee or BitChute video (owner, Nov 30, 2026): those sites' own lists
+// refuse the VM or don't exist, so it is made from what the VM already keeps: the channel's other
+// recent videos, newest first, then the newest few of your other channels on the same site.
+export function siteUpNext(id, channelId) {
+  const data = feedData();
+  const subs = library.subscriptions().filter(s => siteOf(s.id) === siteOf(id));
+  const info = Object.fromEntries(subs.map(s => [s.id, s]));
+  const newest = (a, b) => b.published - a.published;
+  const usable = v => v.id !== id && !v.upcoming && v.embed;
+  const own = (data.channels[channelId]?.videos || []).filter(usable).sort(newest);
+  const others = subs.filter(s => s.id !== channelId)
+    .flatMap(s => (data.channels[s.id]?.videos || []).filter(usable).sort(newest).slice(0, 5)).sort(newest);
+  return [...own, ...others].map(v => ({ ...v, channelName: info[v.channelId]?.name || v.channelName, avatar: info[v.channelId]?.avatar || '' }));
+}
+// Adding a channel from another site brings its videos in the same step (no second request).
+export function fromSite(id, vids) { if (vids?.length) merge(id, vids, 'site'); }
 
 // Opening a subscribed channel's page fetches the same Videos tab the background check reads, so
 // those videos go into the feed and count as that channel's check (owner, Nov 28, 2026: a new
@@ -81,7 +124,8 @@ function merge(id, vids, via) {
     const o = old.get(v.id);
     const out = { ...o, ...v, channelId: id, channelName: v.channelName || sub?.name || o?.channelName || '' };
     // Keep the most precise publish estimate we've ever had.
-    const unit = v.age ? unitOf(v.age) : (via === 'rss' ? 0 : Infinity);
+    // RSS and the other sites give the exact upload time.
+    const unit = v.age ? unitOf(v.age) : (via === 'rss' || via === 'site' ? 0 : Infinity);
     if (o && o.published && (o.unit ?? Infinity) <= unit) { out.published = o.published; out.unit = o.unit; }
     else { out.unit = unit; out.published = v.published || o?.published || now; }
     if (!v.duration && o?.duration) { out.duration = o.duration; out.lengthSeconds = o.lengthSeconds; }
@@ -93,7 +137,7 @@ function merge(id, vids, via) {
   data.channels[id] = { checkedAt: now, via, error: '', fails: 0, videos: merged };
   store.saveSoon('feed', data, FEED_SAVE_MS);
   // The same batch tops up the channel's stored list (0.7.0); no extra request.
-  try { channels.topUp(id, vids, { name: sub?.name || '', token: vids.nextToken || '' }); } catch (err) { console.error(`channels: ${id}: ${err.message}`); }
+  if (!isOther(id)) try { channels.topUp(id, vids, { name: sub?.name || '', token: vids.nextToken || '' }); } catch (err) { console.error(`channels: ${id}: ${err.message}`); }
 }
 
 // Channels with no picture (imports from NewPipe, Google Takeout or OPML carry none) get it
@@ -156,6 +200,7 @@ function due() {
   const data = feedData();
   const now = Date.now();
   return library.subscriptions()
+    .filter(x => checkable(x.id))
     .map(x => {
       const ch = data.channels[x.id];
       const at = ch?.checkedAt || 0;
@@ -236,7 +281,7 @@ export function refreshAll() {
   const now = Date.now();
   if (state.running) return status();
   if (now - manualAt() < MANUAL_COOLDOWN_MS) return { ...status(), refused: true };
-  const ids = library.subscriptions().map(s => s.id);
+  const ids = library.subscriptions().map(s => s.id).filter(checkable);
   state.running = true; state.done = 0; state.total = ids.length; state.manualAt = now;
   const data = feedData(); data.manualAt = now; store.saveSoon('feed', data, FEED_SAVE_MS);
   (async () => {
@@ -252,7 +297,7 @@ export function refreshAll() {
 
 export function status() {
   const data = feedData();
-  const subs = library.subscriptions();
+  const subs = library.subscriptions().filter(s => checkable(s.id));
   const checked = subs.map(s => data.channels[s.id]?.checkedAt || 0);
   const failing = subs.filter(s => data.channels[s.id]?.error).map(s => ({ id: s.id, name: s.name, error: data.channels[s.id].error }));
   const pace = Object.fromEntries(LEVELS.map(l => [l.key, 0]));
@@ -279,6 +324,7 @@ export function build() {
   const minTime = s.maxAgeDays ? Date.now() - s.maxAgeDays * 86400000 : 0;
   const out = [];
   for (const sub of library.subscriptions()) {
+    if (!checkable(sub.id)) continue;
     const vids = (data.channels[sub.id]?.videos || [])
       .filter(v => (s.showLive || !v.live) && (s.showUpcoming || !v.upcoming) && (s.showMembersOnly || !v.members) && (s.showShorts || !v.short))
       .sort((a, b) => b.published - a.published)

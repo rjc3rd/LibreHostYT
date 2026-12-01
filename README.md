@@ -3,7 +3,8 @@
 A personal YouTube front end that you run on your own machine at home: a small
 virtual machine (VM) on your computer, or a Raspberry Pi. You subscribe to
 channels inside the app, with no Google account, and watch in any browser on
-your network.
+your network. If you also follow channels on Rumble, Odysee or BitChute, the app
+can bring them in beside your YouTube ones.
 
 If you are looking for an alternative to FreeTube or Invidious, LibreHost YT will feel familiar:
 its layout is inspired by FreeTube, and some ideas come from Invidious. It works differently from
@@ -38,13 +39,19 @@ project. LibreHost YT is unofficial and not affiliated with YouTube or Google.
   there. If you leave it playing, it grows after 30 seconds to theater size in front of the page,
   which is blurred behind it, and you can pause it, make it full screen or close it with Esc.
   You can turn this off or choose a different wait in Settings.
-- **Groups (optional):** sort your channels into groups such as camping, garage or
+- **Rumble, Odysee and BitChute too (optional).** Follow channels on those sites, and
+  their newest videos appear in Subscriptions together with your YouTube ones, each
+  card labeled with its site. They play in each site's own player on the app's watch
+  page. Site buttons on Home, Explore, Subscriptions and Channels choose which sites
+  each page shows. See [Other sites](#other-sites).
+- **Groups:** sort your channels into groups such as camping, garage or
   news, and pick which ones Subscriptions shows. A channel can be in several
   groups; tick boxes to see several at once, or click All and untick the groups
   you want to hide. Drag the groups into the order you
   like; those that don't fit on one line wait behind a "…" button. While a
-  video plays, you can change its channel's group right below the player. Off
-  by default.
+  video plays, you can change its channel's group right below the player. A new
+  install starts with four example groups; you can rename or remove them, or switch
+  groups off in Settings.
 - **Bring your subscriptions:** imports from FreeTube, NewPipe and Google Takeout.
 
 > **DO NOT PUT THIS ON THE OPEN INTERNET.** LibreHost YT has no login. On a public
@@ -89,21 +96,22 @@ they do on youtube.com (see [Works great with](#works-great-with)).
 
 ## Screenshots
 
-Subscriptions, with channels sorted into groups (dark theme):
+Subscriptions in the dark theme, showing two groups, Science and Tech, with videos from YouTube, Rumble
+and Odysee together:
 
-![Subscriptions in the dark theme, with the row of groups at the top and a group tag under each video](screenshots/subscriptions-dark.webp)
+![Subscriptions in the dark theme: the site buttons after the title, the row of groups below, and a site label and group tag on each video](screenshots/subscriptions-dark.webp)
 
 The same page in the light theme:
 
 ![Subscriptions in the light theme](screenshots/subscriptions-light.webp)
 
-Your channels, with their groups and checkboxes for sorting several at once:
+Your channels from all four sites, with their groups and checkboxes for sorting several at once:
 
 ![The Channels page: a card for each channel with its group, how busy it is and how often it is checked](screenshots/channels.webp)
 
 Explore: YouTube's News, Sports, Live and Music pages for your region:
 
-![The Explore page showing news videos](screenshots/explore.webp)
+![The Explore page showing music playlists](screenshots/explore.webp)
 
 Settings: automatic updates, groups, and the five color themes, each in dark and light:
 
@@ -352,6 +360,30 @@ YouTube's terms do not allow ad blockers.
 - **Members-only videos** are hidden by default. Only a channel's paying members
   can play them.
 
+## Other sites
+
+LibreHost YT is a YouTube app first, but it can also follow channels on **Rumble**,
+**Odysee** and **BitChute**. Each has its own switch in Settings → Sites. A new install
+starts with a few popular channels from each, so you can see how it works; unsubscribe
+from any of them, or switch a site off to hide its channels and videos and stop
+checking them. Your subscriptions there are kept for when you switch it back on.
+
+- **Adding a channel.** Search looks on YouTube only. To follow a channel on one of
+  the other sites, copy its link from that site, paste it into the search bar at the
+  top of the app, and press Enter. The channel opens inside the app, where
+  **Subscribe** adds it. A pasted video link opens that video.
+- **Watching.** Their videos play in each site's own embedded player, streamed by your
+  browser straight from that site, so playback there does not resume where you
+  stopped, as it does for YouTube videos.
+- **Up Next** for those videos comes from the channels you follow on the same site.
+- **Home** can show each site's popular videos of the week beside YouTube's picks.
+  These lists are the same for everyone and are not based on what you watch.
+- **Browser extensions.** Privacy Badger and similar extensions may ask once for each
+  site's player whether to allow it.
+
+As with YouTube, the app reads these sites' public pages without an account. If one
+of them changes its pages, only that site's part stops working.
+
 ## Not a public service
 
 Don't run LibreHost YT on a rented server or in the cloud:
@@ -388,8 +420,8 @@ Settings → Data → **Import from another app** reads:
 | Google Takeout | YouTube → `subscriptions.csv`, `watch-history.json` |
 | Others | OPML subscription lists |
 
-Everything is added to what you have. A ticked box removes the eight starter
-channels, so your own list replaces them.
+Everything is added to what you have. A ticked box removes the starter channels
+(and the starter groups they leave empty), so your own list replaces them.
 
 ## Updates
 

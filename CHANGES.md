@@ -8,6 +8,23 @@ How the version numbers work: the last number (0.4.1, 0.4.2) goes up for fixes a
 improvements, which the app installs by itself at night. The middle number (0.5.0) goes up for
 new features, which the app offers and you install when you choose.
 
+## 1.0.0 (December 1, 2026)
+
+- Rumble, Odysee and BitChute join YouTube. Their channels' newest videos appear in Subscriptions
+  with your YouTube ones, play on the app's watch page in each site's own player, and open their
+  own channel pages inside the app. Home can show each site's popular videos of the week. Each
+  site has a switch in Settings → Sites; YouTube is always on.
+- Home, Explore, Subscriptions and Channels have site buttons right after the title, in the same
+  spot on every page, and each page remembers which sites it shows.
+- Search looks on YouTube only. A Rumble, Odysee or BitChute link pasted into the search bar opens
+  that channel or video in the app, where Subscribe adds the channel.
+- The Channels page has one search bar on the title row, with a group menu inside it. Changing the
+  group or check level of more than one channel now asks first.
+- New installs start with 20 channels from all four sites in four groups.
+- Smaller improvements: the whole title of a long video title on hover, channel names in search
+  results again, Settings changes reaching other open tabs at once, and a YouTube label on cards
+  while another site is on.
+
 ## 0.9.1 (November 30, 2026)
 
 - Before each update, the app now saves a copy of your data: subscriptions, groups, history and

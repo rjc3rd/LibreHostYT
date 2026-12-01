@@ -1,13 +1,23 @@
 // Your own lists: subscriptions, blocked channels, watch history,
 // saved videos. All stored on the VM, never on YouTube.
 import * as store from './store.js';
+import { isChannel, isVideo, isOther, siteOf, SITE_IMAGE, SITE_VIDEO_URL, EMBED_CODE } from './ids.js';
 
-const ID = /^UC[\w-]{22}$/;
-const VID = /^[\w-]{11}$/;
+// YouTube and Rumble ids (ids.js).
+const ID = { test: isChannel };
+const VID = { test: isVideo };
 
 const clean = (s, n = 300) => String(s ?? '').slice(0, n);
 // Channel pictures: only Google image hosts, stored at 176 px like FreeTube.
-const cleanUrl = u => (/^https:\/\/[\w.-]+\.(ggpht|googleusercontent|ytimg)\.com\//.test(u || '') ? String(u).slice(0, 600).replace(/=s\d+-/, '=s176-') : '');
+// Pictures from the other sites: only their own image servers (ids.js).
+const cleanUrl = u => (/^https:\/\/[\w.-]+\.(ggpht|googleusercontent|ytimg)\.com\//.test(u || '') ? String(u).slice(0, 600).replace(/=s\d+-/, '=s176-')
+  : SITE_IMAGE.test(u || '') ? String(u).slice(0, 800) : '');
+// A video's full address on its own site (a Rumble one only opens with its title part).
+const cleanSiteUrl = u => (SITE_VIDEO_URL.test(u || '') ? String(u) : '');
+// What another site's entry in History or Saved needs to show its card and play again later.
+const rumbleExtra = (id, v, prev = {}) => (isOther(id)
+  ? { source: siteOf(id), thumb: cleanUrl(v.thumb) || prev.thumb || '', url: cleanSiteUrl(v.url) || prev.url || '', embed: EMBED_CODE.test(v.embed || '') ? v.embed : (prev.embed || '') }
+  : {});
 
 // ---- subscriptions ----
 export function subscriptions() { return store.load('subscriptions', []); }
@@ -204,6 +214,7 @@ export function recordProgress(v, rememberHistory = true) {
     progress: v.finished ? duration : t,
     watchedAt: Date.now(),
     firstWatchedAt: prev.firstWatchedAt || prev.watchedAt || Date.now(),
+    ...rumbleExtra(v.id, v, prev),
   };
   store.saveSoon('history', h, 30000); // at most every 30 s while a video plays (bug hunt, Nov 26)
   return h[v.id];
@@ -235,6 +246,7 @@ export function toggleSaved(v) {
     id: v.id, title: clean(v.title, 300), channelId: ID.test(v.channelId) ? v.channelId : '',
     channelName: clean(v.channelName, 120), duration: clean(v.duration, 12),
     lengthSeconds: Number(v.lengthSeconds) || 0, thumb: cleanUrl(v.thumb), at: Date.now(),
+    ...rumbleExtra(v.id, v),
   });
   store.save('saved', list.slice(0, 2000));
   return { saved: !had };

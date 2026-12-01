@@ -214,6 +214,37 @@ button { cursor: pointer; }
 .search:focus-within { border-color: var(--accent); }
 .search input { flex: 1; min-width: 0; border: 0; background: none; height: 40px; outline: none; }
 .search input::placeholder { color: var(--faint); }
+/* A section at the left end of a search bar (owner, Dec 1, 2026): "YouTube" in the top bar, the
+   group choice on Channels. It shares the bar's outline: the bar's own rounded end on the left,
+   and a curve in the outline's color on its right, with no fill, so it reads as part of the bar. */
+.bar-sec { position: relative; flex: none; display: inline-flex; align-items: center; gap: 4px; align-self: stretch;
+  margin-left: -16px; padding: 0 14px 0 16px; border-right: 1px solid var(--border); border-radius: 0 999px 999px 0; color: var(--text); font-weight: 550; white-space: nowrap; }
+.bar-sec + * { margin-left: 12px; }
+.page-head .toolbar:has(> .cbar) { flex: 0 1 481px; justify-content: flex-end; }
+.cbar .bar-sec { margin-left: -14px; padding: 0 12px 0 14px; font-size: 13.5px; }
+@media (max-width: 720px) { .page-head .toolbar:has(> .cbar) { flex: 1 1 100%; } .cbar { width: 100%; } }
+.search .bar-sec { display: inline-grid; grid-template-columns: auto; align-items: center; justify-items: center; }
+.search .bar-sec > span { grid-area: 1 / 1; white-space: nowrap; }
+.search .bar-sec .bs-size { visibility: hidden; }
+.bar-sec svg { width: 15px; height: 15px; color: var(--muted); }
+@media (max-width: 600px) { .search .bar-sec { padding: 0 10px 0 14px; font-size: 13px; } .bar-sec + * { margin-left: 8px; } }
+.bar-sec select { appearance: none; -webkit-appearance: none; border: 0; background: none; color: inherit; font: inherit; height: 100%; padding: 0 20px 0 0; margin-right: -18px; cursor: pointer; outline: none; max-width: 14em; text-overflow: ellipsis; }
+.bar-sec .bs-sizer { position: absolute; visibility: hidden; white-space: pre; pointer-events: none; }
+.bar-sec select option { color: var(--text); background: var(--surface); }
+.bar-sec:has(select) svg { pointer-events: none; }
+.bar-sec:has(select:focus-visible) { outline: 2px solid var(--accent); outline-offset: -3px; }
+/* The Channels page's search bar, on the title row at the right (owner, Dec 1, 2026), as wide as
+   Select all, Group, Level and Unsubscribe below it with nothing ticked (481 px) and as tall as
+   the buttons there; on narrow screens it moves under the title and takes the full width. */
+.cbar { display: flex; align-items: center; width: 481px; max-width: 100%; height: 38px; padding: 0 14px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 999px; }
+.cbar { cursor: text; }
+.cbar:focus-within { border-color: var(--accent); }
+.cbar > svg { width: 17px; height: 17px; color: var(--faint); flex: none; margin-right: 8px; }
+.cbar input { flex: 1; min-width: 0; border: 0; background: none; height: 100%; outline: none; color: var(--text); font: inherit; }
+.cbar input::placeholder { color: var(--faint); }
+.cbar-count { flex: none; color: var(--muted); font-size: 13px; margin-left: 8px; }
+.cbar-count:empty { display: none; }
 .icon-btn { display: inline-grid; place-items: center; width: 38px; height: 38px; border: 0; border-radius: 50%; background: none; color: var(--muted); }
 .icon-btn:hover { background: var(--surface-2); color: var(--text); }
 .icon-btn svg { width: 20px; height: 20px; }
@@ -224,6 +255,18 @@ button { cursor: pointer; }
 .page-head h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.01em; display: flex; align-items: center; gap: 10px; }
 .page-head h1 svg { width: 22px; height: 22px; color: var(--accent); }
 .page-head .meta { color: var(--muted); font-size: 13px; }
+/* The title row with the site buttons (owner, Dec 1, 2026): every such title is as wide as
+   "Subscriptions" (an invisible copy underneath sets it), so the buttons start at the same spot on
+   Home, Explore, Subscriptions and Channels. When the row runs out of room the right-hand buttons
+   move down first, then the site buttons go under the title and wrap there if they must. */
+.page-head .ph-left { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 20px; min-width: 0; }
+.page-head h1.ph-title { display: grid; gap: 0; }
+.ph-title > span { grid-area: 1 / 1; display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+.ph-title .ph-size { visibility: hidden; }
+.page-head .site-row { margin: 0; flex-wrap: wrap; }
+.gchip.locked { cursor: default; padding-right: 14px; }
+.gchip.locked .name { padding: 0 0 0 6px; display: inline-flex; align-items: center; }
+.gchip.locked.off { opacity: .45; }
 .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 
 .btn {
@@ -720,9 +763,6 @@ button.gchip svg { width: 16px; height: 16px; }
 .gmenu .gm-new button { width: auto; }
 
 /* Channels page with groups on. */
-.chan-tools { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-start; }
-.chan-tools .filter { flex: 1 1 280px; }
-.chan-tools select { height: 42px; border-radius: 12px; max-width: 100%; }
 .gbulk { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: -6px 0 18px; }
 .gbulk .meta { color: var(--muted); font-size: 13px; flex: 1; min-width: 10em; }
 .chan-tile { position: relative; }
@@ -788,8 +828,6 @@ button.gchip svg { width: 16px; height: 16px; }
 /* Design pass (impeccable polish, Nov 26) */
 .grow .gdel { color: var(--muted); }
 .grow .gdel:hover, .grow .gdel:focus-visible { color: var(--danger); }
-.chan-tools { margin-bottom: 14px; }
-.chan-tools .filter { margin-bottom: 0; }
 .gbulk { margin: 0 0 18px; }
 @media (max-width: 700px) { .gbulk .meta { order: -1; flex-basis: 100%; } }
 .likes, .hearted { display: inline-flex; align-items: center; gap: 5px; }
@@ -865,3 +903,34 @@ body.gdrag-on, body.gdrag-on * { cursor: grabbing !important; }
   border-radius: 999px; background: var(--pill); color: #fff; font-weight: 650; font-size: 13.5px; white-space: nowrap; }
 .managed-pill img { width: 17px; height: 17px; }
 .gbulk .confirm { flex-basis: 100%; }
+
+/* ---------- full title on hover (owner, Nov 30, 2026) ---------- */
+/* A cut-off card title shown whole over the card after the mouse rests on it. Same font as
+   the title, its text lined up over the title, in a lightly accent-tinted box. Takes no clicks. */
+.title-tip {
+  position: fixed; z-index: 45; pointer-events: none; padding: 5px 8px; border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface)); border: 1px solid var(--accent);
+  color: var(--text); box-shadow: var(--shadow); overflow-wrap: anywhere; text-wrap: pretty;
+  animation: title-tip-in .12s ease-out;
+}
+@keyframes title-tip-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .title-tip { animation: none; } }
+
+/* Rumble (owner, Nov 30, 2026): a small mark after a Rumble channel's name, and the add box on Channels. */
+.src-mark { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 11px; font-weight: 650; line-height: 17px; vertical-align: 1px;
+  color: #3f7a12; background: color-mix(in srgb, #85c742 22%, transparent); }
+:root[data-theme="dark"] .src-mark { color: #a6dc6c; background: color-mix(in srgb, #85c742 18%, transparent); }
+.chan-tile .src-mark.site { margin: -6px 0 0; }
+.src-mark.youtube { color: #a32020; background: color-mix(in srgb, #e04040 14%, transparent); }
+:root[data-theme="dark"] .src-mark.youtube { color: #ff8a80; background: color-mix(in srgb, #e04040 20%, transparent); }
+.src-mark.odysee { color: #9c1a5c; background: color-mix(in srgb, #e50054 12%, transparent); }
+:root[data-theme="dark"] .src-mark.odysee { color: #ff8ac0; background: color-mix(in srgb, #e50054 20%, transparent); }
+.src-mark.bitchute { color: #8a4a00; background: color-mix(in srgb, #f08a24 16%, transparent); }
+:root[data-theme="dark"] .src-mark.bitchute { color: #ffc27a; background: color-mix(in srgb, #f08a24 20%, transparent); }
+.rumble-comments { margin-top: 24px; }
+.rumble-comments h2 { font-size: 16px; font-weight: 650; margin: 0 0 6px; }
+.rumble-comments .meta { margin: 0 0 12px; }
+/* Other sites' channel pages (owner, Nov 30, 2026): the description opens fully with Show more. */
+.chan-head .d:not(.clamped) { display: block; -webkit-line-clamp: unset; }
+.chan-head h1 .src-mark { font-size: 12px; vertical-align: 5px; margin-left: 10px; }
+/* Site pills in the Subscriptions title row (owner, Nov 30, 2026): same look as the groups row. */

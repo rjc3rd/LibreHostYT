@@ -60,6 +60,14 @@ export const DEFAULTS = {
   railLabels: true,
   commentsSort: 'top',
   blockedWords: [],
+  // Other sites (owner, Nov 30, 2026): their channels in Channels, their videos in Subscriptions and
+  // their picks on Home. Off hides them and stops checking them; the subscriptions are kept.
+  rumble: true,
+  odysee: true,
+  bitchute: true,
+  subsSiteSkip: [],           // sites unticked on Subscriptions' site row (owner, Nov 30, 2026)
+  chanSiteSkip: [],           // sites unticked on the Channels page's row (owner, Dec 1, 2026)
+  homeSkip: [],               // sites unticked on Home's row ('youtube', 'rumble', 'odysee', 'bitchute'); new sites show by themselves
   // Groups (owner, Nov 26): off = one combined list, exactly as before; the groups are kept.
   groupsOn: false,
   groupsShowUnassigned: true, // channels with no group show in every group
