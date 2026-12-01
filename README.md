@@ -110,7 +110,7 @@ they do on youtube.com (see [Works great with](#works-great-with)).
 ## Screenshots
 
 Subscriptions in the dark theme, showing two groups, Science and Tech, with videos from YouTube, Rumble
-and Odysee together:
+and Odysee together, and three videos ticked for the quick playlist (its button is at the top right):
 
 ![Subscriptions in the dark theme: the site buttons after the title, the row of groups below, and a site label and group tag on each video](screenshots/subscriptions-dark.webp)
 
