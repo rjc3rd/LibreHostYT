@@ -288,6 +288,15 @@ export function rememberSearch(term) {
   return list;
 }
 
+// Several videos at once (History's "Remove these N", owner, Dec 1, 2026).
+export function forgetMany(ids) {
+  if (!Array.isArray(ids)) return 0;
+  const h = history();
+  let n = 0;
+  for (const id of ids.slice(0, 20000)) if (typeof id === 'string' && id in h) { delete h[id]; n++; }
+  if (n) store.save('history', h);
+  return n;
+}
 export function forgetSearch(term) {
   const list = searches().filter(s => s.q !== term);
   store.save('searches', list);

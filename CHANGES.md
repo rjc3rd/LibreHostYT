@@ -8,6 +8,12 @@ How the version numbers work: the last number (0.4.1, 0.4.2) goes up for fixes a
 improvements, which the app installs by itself at night. The middle number (0.5.0) goes up for
 new features, which the app offers and you install when you choose.
 
+## 1.2.0 (December 1, 2026)
+
+- The History page looks like the Channels page: site buttons after the title and the same search
+  bar with a group menu. Remove these N removes just the videos a search, a group or a site shows,
+  after asking first, and the button that empties everything says Clear all history.
+
 ## 1.1.0 (December 1, 2026)
 
 - The quick playlist: tick the box on any video's thumbnail, on any page, and a Quick playlist

@@ -131,3 +131,12 @@ test('quick playlist on the VM', () => {
   assert.deepEqual(library.quickRemove('dQw4w9WgXcQ').map(v => v.id), ['bitchute:p5Q1yDm19wMn']);
   assert.deepEqual(library.quickClear(), []);
 });
+
+// History's "Remove these N" (Dec 1, 2026): removes only the given ids that are in history.
+test('removing several videos from history', () => {
+  library.clearHistory();
+  for (const id of ['aaaaaaaaaaa', 'bbbbbbbbbbb', 'ccccccccccc']) library.recordProgress({ id, t: 5, title: id }, true);
+  assert.equal(library.forgetMany(['aaaaaaaaaaa', 'ccccccccccc', 'not-there', 5]), 2);
+  assert.deepEqual(Object.keys(library.history()), ['bbbbbbbbbbb']);
+  assert.equal(library.forgetMany('nope'), 0);
+});

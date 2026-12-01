@@ -541,6 +541,7 @@ async function api(req, url, body) {
     return { items: list.map(h => ({ ...h, thumb: isOther(h.id) ? h.thumb || '' : `https://i.ytimg.com/vi/${h.id}/mqdefault.jpg` })) };
   }
   if (m === 'POST' && p === '/history/forget') { library.forget(body.id); return { ok: true }; }
+  if (m === 'POST' && p === '/history/forget-many') return { removed: library.forgetMany(body.ids) };
   if (m === 'POST' && p === '/history/clear') { library.clearHistory(); return { ok: true }; }
 
   if (m === 'GET' && p === '/saved') return { items: library.saved() };

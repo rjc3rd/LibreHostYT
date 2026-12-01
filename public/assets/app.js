@@ -3038,7 +3038,20 @@ function viewChannels(view) {
 
 // ---------------- History ----------------
 async function viewHistory(view, alive) {
-  const filter = h('input', { class: 'filter', type: 'search', placeholder: 'Search your history', 'aria-label': 'Search your history' });
+  // History looks like the Channels page (owner, Dec 1, 2026): the site buttons after the title and
+  // the same search bar on the right, with a group menu inside it; below, a line about the page on
+  // the left and the page's own tools on the right. Videos from channels you don't follow have no
+  // group, so they count as Unassigned (they are not put in it).
+  const on = groupsOn();
+  let which = 'all';
+  const filter = h('input', { type: 'search', 'aria-label': 'Search your history', autocomplete: 'off' });
+  const count = h('span', { class: 'cbar-count', 'aria-live': 'polite' });
+  const groupSel = h('select', { 'aria-label': 'Search in' });
+  const sizer = h('span', { class: 'bs-sizer', 'aria-hidden': 'true' });
+  const bar = h('div', { class: 'cbar', onclick: e => { if (!e.target.closest('.bar-sec') && e.target !== filter) filter.focus(); } },
+    on ? h('span', { class: 'bar-sec' }, groupSel, icon('chevronDown'), sizer) : null,
+    icon('search'), filter, count);
+  const sites = siteButtons(() => ['youtube', ...otherSitesOn()], 'histSiteSkip', () => draw());
   // Newest | Oldest, by when you watched (a split pill like the channel page's sort).
   let order = 'new';
   const sort = h('div', { class: 'seg pill', role: 'group', 'aria-label': 'Sort by when you watched', title: 'By when you watched' });
@@ -3048,18 +3061,64 @@ async function viewHistory(view, alive) {
   const clearBox = h('div', { class: 'confirm', hidden: true }, h('span', {}, 'Remove every video from your history? Watched videos will show in Subscriptions again.'),
     h('button', { class: 'btn danger', onclick: async () => { await api('/history/clear', {}); toast('History cleared'); route(); } }, 'Clear history'),
     h('button', { class: 'btn quiet', onclick: () => clearBox.hidden = true }, 'Cancel'));
-  // Sort buttons always at the far right (owner, Nov 28).
-  view.append(pageHead('clock', 'History', h('button', { class: 'btn quiet', onclick: () => clearBox.hidden = false }, icon('trash'), 'Clear'), sort), clearBox, filter);
+  // While a search, a group or the site buttons narrow the list, a button removes just the videos
+  // shown, asking first, so a channel's, a topic's or a group's videos can go in one step.
+  let shown = [];
+  const removeBtn = h('button', { class: 'btn quiet', hidden: true, onclick: () => { removeBox.hidden = false; clearBox.hidden = true; drawRemoveBox(); } });
+  const removeBox = h('div', { class: 'confirm', hidden: true });
+  const drawRemoveBox = () => {
+    const n = shown.length;
+    put(removeBox, h('span', {}, `Remove the ${n.toLocaleString('en-US')} video${n === 1 ? '' : 's'} shown from your history? They will show in Subscriptions again if they are still there.`),
+      h('button', { class: 'btn danger', onclick: async () => {
+        const ids = shown.map(v => v.id);
+        try { await api('/history/forget-many', { ids }); } catch (err) { toast(err.message); return; }
+        const gone = new Set(ids);
+        for (let i = all.length - 1; i >= 0; i--) if (gone.has(all[i].id)) all.splice(i, 1);
+        removeBox.hidden = true; toast(`${n.toLocaleString('en-US')} video${n === 1 ? '' : 's'} removed from your history`); draw();
+      } }, `Remove ${n.toLocaleString('en-US')}`),
+      h('button', { class: 'btn quiet', onclick: () => { removeBox.hidden = true; } }, 'Cancel'));
+  };
+  // "Clear all history" in full, so it is never taken for clearing the ticked boxes (owner, Dec 1, 2026).
+  const clearBtn = h('button', { class: 'btn quiet', onclick: () => { clearBox.hidden = false; removeBox.hidden = true; } }, icon('trash'), 'Clear all history');
+  const row = h('div', { class: 'gbulk' }, h('span', { class: 'meta' }, 'Videos you have watched in this app. Search, pick a group or a site to narrow the list.'),
+    removeBtn, clearBtn, sort, clearBox, removeBox);
+  view.append(pageHeadSites('clock', 'History', sites.row, bar), row);
   const body = h('div', {}, skeletonGrid());
   view.append(body);
+  // Until the list arrives, the site buttons and the search wait for it.
+  let all = [], loaded = false;
   const r = await api('/history');
   if (!alive()) return;
-  const all = r.items.map(x => ({ ...x, watched: true, duration: x.lengthSeconds ? duration(x.lengthSeconds) : '', age: '', published: 0 }));
+  all = r.items.map(x => ({ ...x, watched: true, duration: x.lengthSeconds ? duration(x.lengthSeconds) : '', age: '', published: 0 }));
+  loaded = true;
+  const inGroup = v => !on || which === 'all' || (which === 'unassigned' ? !groupsOf(v.channelId).length : groupsOf(v.channelId).includes(which));
+  const drawSel = () => {
+    if (!on) return;
+    if (which !== 'all' && which !== 'unassigned' && !groupById(which)) which = 'all';
+    const here = all.filter(v => sites.picked().includes(siteOf(v.id)));
+    put(groupSel, h('option', { value: 'all' }, 'All groups'),
+      S.groups.map(g => h('option', { value: g.id }, `${g.name} (${here.filter(v => groupsOf(v.channelId).includes(g.id)).length.toLocaleString('en-US')})`)),
+      h('option', { value: 'unassigned' }, `Unassigned (${here.filter(v => !groupsOf(v.channelId).length).length.toLocaleString('en-US')})`));
+    groupSel.value = which;
+    sizer.textContent = groupSel.selectedOptions[0]?.textContent || '';
+    requestAnimationFrame(() => { groupSel.style.width = `${Math.ceil(sizer.getBoundingClientRect().width) + 22}px`; });
+  };
   function draw() {
+    if (!loaded) return;
+    drawSel();
     const q = filter.value.trim().toLowerCase();
-    let list = all.filter(v => !q || (v.title || '').toLowerCase().includes(q) || (v.channelName || '').toLowerCase().includes(q));
+    const picked = sites.picked();
+    const pool = all.filter(v => picked.includes(siteOf(v.id)) && inGroup(v));
+    let list = pool.filter(v => !q || (v.title || '').toLowerCase().includes(q) || (v.channelName || '').toLowerCase().includes(q));
     if (order === 'old') list = [...list].reverse();
-    body.replaceChildren(list.length ? videoGrid(list) : h('div', { class: 'empty' }, h('h2', {}, q ? 'No matches' : 'No history yet')));
+    const where = on && which !== 'all' ? ` in ${which === 'unassigned' ? 'Unassigned' : groupById(which)?.name || 'this group'}` : '';
+    filter.placeholder = `Search ${pool.length.toLocaleString('en-US')} video${pool.length === 1 ? '' : 's'}${where}`;
+    count.textContent = q ? `${list.length.toLocaleString('en-US')} of ${pool.length.toLocaleString('en-US')}` : '';
+    shown = list.length < all.length ? list : [];
+    removeBtn.hidden = !shown.length;
+    removeBtn.replaceChildren(icon('trash'), `Remove these ${shown.length.toLocaleString('en-US')}`);
+    if (!shown.length) removeBox.hidden = true; else if (!removeBox.hidden) drawRemoveBox();
+    body.replaceChildren(list.length ? videoGrid(list) : h('div', { class: 'empty' }, h('h2', {}, all.length ? 'No matches' : 'No history yet')));
     body.querySelectorAll('.card').forEach(el => decorateHistory(el));
   }
   // History cards: "Remove from history" in the menu, and dim style off.
@@ -3068,6 +3127,7 @@ async function viewHistory(view, alive) {
   obs.observe(body, { childList: true, subtree: true });
   onLeave(() => obs.disconnect());
   let t; filter.addEventListener('input', () => { clearTimeout(t); t = setTimeout(draw, 150); });
+  groupSel.addEventListener('change', () => { which = groupSel.value; draw(); });
   draw();
 }
 
