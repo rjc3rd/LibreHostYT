@@ -1,5 +1,14 @@
 # LibreHost YT
 
+**The world's greatest privacy-first video streaming front end.**
+
+LibreHost YT tracks nothing. It has no telemetry and never phones home: there is no account and
+no sign-in, and your subscriptions, history and settings stay on your own machine. On its own, it
+contacts only the sites of the channels you follow, to check them for new videos, and GitHub once a
+night, to see whether a newer version exists (you can turn that check off in Settings). Ad
+blocking and sponsor skipping are left to your browser, with extensions such as uBlock Origin and
+SponsorBlock.
+
 A personal YouTube front end that you run on your own machine at home: a small
 virtual machine (VM) on your computer, or a Raspberry Pi. You subscribe to
 channels inside the app, with no Google account, and watch in any browser on
@@ -44,6 +53,10 @@ project. LibreHost YT is unofficial and not affiliated with YouTube or Google.
   card labeled with its site. They play in each site's own player on the app's watch
   page. Site buttons on Home, Explore, Subscriptions and Channels choose which sites
   each page shows. See [Other sites](#other-sites).
+- **Quick playlist.** Tick the box on any video's thumbnail, on any page, and it joins your
+  quick playlist; a button at the top counts them. Click it to play them in the order you
+  ticked, even with autoplay off. YouTube videos move on by themselves; for the other sites,
+  a Next button under the player moves on. A ✕ beside the button clears the list.
 - **Groups:** sort your channels into groups such as camping, garage or
   news, and pick which ones Subscriptions shows. A channel can be in several
   groups; tick boxes to see several at once, or click All and untick the groups

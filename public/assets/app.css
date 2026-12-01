@@ -934,3 +934,33 @@ body.gdrag-on, body.gdrag-on * { cursor: grabbing !important; }
 .chan-head .d:not(.clamped) { display: block; -webkit-line-clamp: unset; }
 .chan-head h1 .src-mark { font-size: 12px; vertical-align: 5px; margin-left: 10px; }
 /* Site pills in the Subscriptions title row (owner, Nov 30, 2026): same look as the groups row. */
+
+/* Quick playlist (owner, Dec 1, 2026): a checkbox on the thumbnail's top-left corner. It shows when
+   the mouse is on the card, on every card once the list has something in it, and always on touch
+   screens. The top bar button counts the videos in the list. */
+.qtick { position: absolute; top: 8px; left: 8px; z-index: 3; display: grid; place-items: center; width: 26px; height: 26px; padding: 0;
+  border-radius: 7px; border: 2px solid #fff; background: rgb(0 0 0 / .45); color: var(--accent-ink); cursor: pointer;
+  box-shadow: 0 1px 4px rgb(0 0 0 / .4); opacity: 0; transition: opacity .12s; }
+.qtick svg { width: 17px; height: 17px; stroke-width: 2.8; }
+.qtick.on { background: var(--accent); border-color: var(--accent); }
+.card:hover .qtick, .card:focus-within .qtick, .qp-on .qtick, .qtick.on { opacity: 1; }
+@media (hover: none) { .qtick { opacity: 1; } }
+.compact .card .qtick { top: 5px; left: 5px; width: 22px; height: 22px; }
+.compact .card .qtick svg { width: 14px; height: 14px; }
+.qp-btn { height: 36px; gap: 6px; margin-right: 4px; }
+.qp-btn .qp-n { min-width: 1.5em; padding: 0 6px; border-radius: 999px; background: var(--accent); color: var(--accent-ink); font-weight: 700; font-size: 12.5px; line-height: 20px; text-align: center; }
+@media (max-width: 600px) { .qp-btn .qp-l { display: none; } .qp-btn { padding: 0 10px; } }
+.qp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.qp-head h2 { margin: 0; }
+.player-tools .qp-next { height: 34px; margin-right: 6px; }
+/* The quick playlist's list: a scroll bar you can see, and played videos dimmed. */
+.qp-panel .pl-scroll { scrollbar-width: auto; scrollbar-color: color-mix(in srgb, var(--text) 35%, transparent) transparent; }
+.qp-panel .card.qp-played { opacity: .55; }
+.qp-panel .card.qp-played:hover { opacity: 1; }
+/* The Quick playlist button and its ✕ share one outline; asking replaces them in the same spot. */
+.qp-wrap { display: inline-flex; align-items: center; gap: 6px; margin-right: 4px; }
+.qp-wrap .qp-btn { margin-right: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.qp-wrap .qp-x { height: 36px; width: 34px; padding: 0; justify-content: center; margin-left: -6px; border-top-left-radius: 0; border-bottom-left-radius: 0; border-left-width: 0; }
+.qp-wrap .qp-x svg { width: 15px; height: 15px; }
+.qp-wrap .qp-ask { font-size: 13.5px; font-weight: 600; white-space: nowrap; }
+.qp-wrap .qp-yes, .qp-wrap .qp-no { height: 34px; }

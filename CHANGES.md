@@ -8,6 +8,14 @@ How the version numbers work: the last number (0.4.1, 0.4.2) goes up for fixes a
 improvements, which the app installs by itself at night. The middle number (0.5.0) goes up for
 new features, which the app offers and you install when you choose.
 
+## 1.1.0 (December 1, 2026)
+
+- The quick playlist: tick the box on any video's thumbnail, on any page, and a Quick playlist
+  button at the top counts them. It plays them in the order you ticked, even with autoplay off.
+  YouTube videos move on by themselves; for Rumble, Odysee and BitChute, a Next button under the
+  player moves on. The list shows where you are, keeps played videos dimmed, and a ✕ beside the
+  button clears it.
+
 ## 1.0.0 (December 1, 2026)
 
 - Rumble, Odysee and BitChute join YouTube. Their channels' newest videos appear in Subscriptions

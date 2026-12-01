@@ -115,3 +115,19 @@ test('open() ignores links that are not the site’s own channels or videos', as
     assert.equal(await SITES.odysee.open('https://rumble.com/c/Name'), null);
   } finally { globalThis.fetch = realFetch; }
 });
+
+// The quick playlist (Dec 1, 2026): kept in the order ticked, no doubles, other sites keep what
+// their player needs, odd ids refused, and remove and clear work.
+test('quick playlist on the VM', () => {
+  library.quickClear();
+  library.quickAdd({ id: 'dQw4w9WgXcQ', title: 'A', channelId: 'UC6107grRI4m0o2-emgoDnAA', thumb: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg' });
+  library.quickAdd({ id: 'bitchute:p5Q1yDm19wMn', title: 'B', embed: 'p5Q1yDm19wMn', url: 'https://www.bitchute.com/video/p5Q1yDm19wMn/', thumb: 'https://evil.example/x.jpg' });
+  library.quickAdd({ id: 'dQw4w9WgXcQ', title: 'again' });
+  const q = library.quick();
+  assert.deepEqual(q.map(v => v.id), ['dQw4w9WgXcQ', 'bitchute:p5Q1yDm19wMn']);
+  assert.equal(q[1].embed, 'p5Q1yDm19wMn');
+  assert.equal(q[1].thumb, '', 'pictures from other hosts are dropped');
+  assert.throws(() => library.quickAdd({ id: '<script>' }), /not a valid video ID/);
+  assert.deepEqual(library.quickRemove('dQw4w9WgXcQ').map(v => v.id), ['bitchute:p5Q1yDm19wMn']);
+  assert.deepEqual(library.quickClear(), []);
+});

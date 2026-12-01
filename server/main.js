@@ -250,7 +250,7 @@ async function api(req, url, body) {
   if (m === 'GET' && p === '/build') return { version: VERSION, build: BUILD }; // tiny: open pages ask now and then
   if (m === 'GET' && p === '/state') {
     return { version: VERSION, build: BUILD, timeZone: machineZone(), settings: settings.get(), fresh: settings.isFresh(), subscriptions: library.subscriptions(), groups: library.groups(),
-      blocked: library.blocked(), feed: feed.status(), savedIds: library.saved().map(s => s.id),
+      blocked: library.blocked(), feed: feed.status(), savedIds: library.saved().map(s => s.id), quick: library.quick(),
       starter: starter.stillSubscribed().length, https: httpsInfo(), damaged: store.damaged, updates: updates.info() };
   }
   if (m === 'GET' && p === '/updates') return updates.info();
@@ -488,7 +488,7 @@ async function api(req, url, body) {
     const id = q.get('id') || '';
     if (!isVideo(id) || !isOther(id)) throw httpError(400, 'That is not a valid video ID.');
     const mod = reader(id);
-    let v = feed.findVideo(id) || pickedVideo(id) || pastedVideos.get(id) || [...siteChannels.values()].map(c => c.page.videos.find(x => x.id === id)).find(Boolean);
+    let v = feed.findVideo(id) || pickedVideo(id) || pastedVideos.get(id) || library.quick().find(x => x.id === id && x.embed) || [...siteChannels.values()].map(c => c.page.videos.find(x => x.id === id)).find(Boolean);
     const h = library.history()[id];
     const s = library.saved().find(x => x.id === id);
     if (!v?.embed) {
@@ -545,6 +545,9 @@ async function api(req, url, body) {
 
   if (m === 'GET' && p === '/saved') return { items: library.saved() };
   if (m === 'POST' && p === '/saved/toggle') return library.toggleSaved(body);
+  if (m === 'POST' && p === '/quick/add') return { quick: library.quickAdd(body) };
+  if (m === 'POST' && p === '/quick/remove') return { quick: library.quickRemove(String(body.id || '')) };
+  if (m === 'POST' && p === '/quick/clear') return { quick: library.quickClear() };
 
   if (m === 'POST' && p === '/settings') {
     const before = settings.get().region;

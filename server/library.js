@@ -237,6 +237,31 @@ export function setWatched(id, watched, info = {}) {
 // ---- saved for later ----
 export function saved() { return store.load('saved', []); }
 
+// The quick playlist (owner, Dec 1, 2026): videos ticked on any page, in the order they were ticked,
+// played one after another. Kept like Saved, so it survives a reload and other tabs see it.
+const QUICK_MAX = 200;
+const quickItem = v => ({
+  id: v.id, title: clean(v.title, 300), channelId: ID.test(v.channelId) ? v.channelId : '',
+  channelName: clean(v.channelName, 120), duration: clean(v.duration, 12),
+  lengthSeconds: Number(v.lengthSeconds) || 0, thumb: cleanUrl(v.thumb), ...rumbleExtra(v.id, v),
+});
+export function quick() { return store.load('quick', []); }
+export function quickAdd(v) {
+  if (!VID.test(v?.id)) throw Object.assign(new Error('That is not a valid video ID.'), { status: 400 });
+  const list = quick();
+  if (list.some(x => x.id === v.id)) return list;
+  if (list.length >= QUICK_MAX) throw Object.assign(new Error(`The quick playlist holds up to ${QUICK_MAX} videos.`), { status: 400 });
+  const next = [...list, quickItem(v)];
+  store.save('quick', next);
+  return next;
+}
+export function quickRemove(id) {
+  const next = quick().filter(x => x.id !== id);
+  store.save('quick', next);
+  return next;
+}
+export function quickClear() { store.save('quick', []); return []; }
+
 export function toggleSaved(v) {
   if (!VID.test(v.id)) throw Object.assign(new Error('That is not a valid video ID.'), { status: 400 });
   let list = saved();

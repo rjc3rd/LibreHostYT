@@ -108,7 +108,7 @@ async function api(path, body) {
 // Other browsers and devices see the change the next time they open a page.
 const TAB_NEWS = [[/^\/(subscribe|unsubscribe|subscribe-many|unsubscribe-many|subscriptions\/)/, 'subs'],
   [/^\/groups\//, 'groups'], [/^\/levels\/pin/, 'levels'], [/^\/(block|unblock)$/, 'blocked'], [/^\/restore$/, 'subs'],
-  [/^\/settings$/, 'settings']];
+  [/^\/settings$/, 'settings'], [/^\/quick\//, 'quick']];
 const tabLine = (() => { try { return new BroadcastChannel('librehost-yt'); } catch { return null; } })();
 let tabNews = new Set(), tabTimer = null;
 function tellTabs(what) {
@@ -132,6 +132,7 @@ async function syncFromVm(what) {
     $('#shell').classList.toggle('labels', !!S.settings.railLabels);
     refreshTopbar();
   }
+  if (what.includes('quick')) { S.quick = st.quick || []; refreshQuick(); }
   drawRail(); markSubscribed(); refreshTags();
   for (const id of new Set([...before, ...after])) if (before.has(id) !== after.has(id)) document.dispatchEvent(new CustomEvent('subs-changed', { detail: id }));
   document.dispatchEvent(new CustomEvent('tabs-synced', { detail: { what } }));
@@ -248,7 +249,7 @@ function linkSite(v) {
 }
 
 // ---------------- app state ----------------
-const S = { settings: {}, subs: [], groups: [], blocked: [], saved: new Set(), feed: {}, version: '', fresh: false, starter: 0, https: { available: false, names: [] } };
+const S = { settings: {}, subs: [], groups: [], blocked: [], saved: new Set(), quick: [], feed: {}, version: '', fresh: false, starter: 0, https: { available: false, names: [] } };
 const subscribed = id => S.subs.some(s => s.id === id);
 
 // ---------------- Other sites: Rumble, Odysee, BitChute (owner, Nov 30, 2026) ----------------
@@ -293,7 +294,7 @@ const subsSiteShown = site => subsSitesPicked().includes(site);
 async function loadState() {
   const st = await api('/state');
   S.settings = st.settings; S.subs = st.subscriptions; S.groups = st.groups || []; S.blocked = st.blocked;
-  S.saved = new Set(st.savedIds); S.feed = st.feed; S.version = st.version;
+  S.saved = new Set(st.savedIds); S.quick = st.quick || []; S.feed = st.feed; S.version = st.version;
   S.build = st.build || '';
   S.timeZone = st.timeZone || 'UTC';
   S.updates = st.updates || { mode: 'unavailable' };
@@ -303,6 +304,7 @@ async function loadState() {
   applyPalette(S.settings.palette);
   $('#shell').classList.toggle('labels', !!S.settings.railLabels);
   applyCardSize(S.settings.cardSize);
+  document.documentElement.classList.toggle('qp-on', S.quick.length > 0);
 }
 function applyCardSize(v) {
   if (v && v !== 'default') document.documentElement.dataset.cards = v;
@@ -957,8 +959,118 @@ function card(v, { feed = false, list = '' } = {}) {
   const bar = el.querySelector('.bar > i');
   if (bar) bar.style.width = `${bar.dataset.w}%`;
   menuBtn.addEventListener('click', e => { e.stopPropagation(); if (openMenu?.btn === menuBtn) { closeMenu(); return; } const r = menuBtn.getBoundingClientRect(); showMenu(videoMenu(v, el), { x: r.right - 240, y: r.bottom + 4 }, menuBtn); });
+  el.append(quickTick(v));
   el._video = v;
   return el;
+}
+
+// ---------------- Quick playlist (owner, Dec 1, 2026) ----------------
+// A checkbox on every video card, on every page, adds the video to the quick playlist. The first
+// tick brings up a "Quick playlist N" button in the top bar, counting as you go; it plays the list
+// in the order you ticked, even with autoplay off. YouTube videos move on by themselves when they
+// end; the other sites' players don't say when a video ends, so a Next button moves on.
+// Played videos stay in the list, dimmed, and the count goes up (owner, Dec 1: "2 / 20, 3 / 20");
+// Clear empties it. The list is kept on the VM like Saved.
+const QUICK = 'quickplaylist';
+const inQuick = id => S.quick.some(v => v.id === id);
+const quickTitle = on => (on ? 'In your quick playlist (click to take it out)' : 'Add to your quick playlist');
+function quickTick(v) {
+  const on = inQuick(v.id);
+  const b = h('button', { class: `qtick${on ? ' on' : ''}`, role: 'checkbox', 'aria-checked': String(on), 'aria-label': `Quick playlist: ${v.title || 'this video'}`,
+    title: quickTitle(on), dataset: { qid: v.id } }, on ? icon('check') : null);
+  b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); quickToggle(v); });
+  return b;
+}
+async function quickToggle(v) {
+  const was = inQuick(v.id);
+  S.quick = was ? S.quick.filter(x => x.id !== v.id) : [...S.quick, v];
+  refreshQuick();
+  try { S.quick = (await api(was ? '/quick/remove' : '/quick/add', was ? { id: v.id } : v)).quick; }
+  catch (err) { toast(err.message); S.quick = was ? [...S.quick, v] : S.quick.filter(x => x.id !== v.id); }
+  refreshQuick();
+}
+function refreshQuick() {
+  document.documentElement.classList.toggle('qp-on', S.quick.length > 0);
+  document.querySelectorAll('.qtick').forEach(b => {
+    const on = inQuick(b.dataset.qid);
+    b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); b.title = quickTitle(on);
+    b.replaceChildren(...(on ? [icon('check')] : []));
+  });
+  const wrap = $('#topbar .qp-wrap');
+  if (wrap) {
+    wrap.hidden = !S.quick.length;
+    const n = wrap.querySelector('.qp-n');
+    if (n) n.textContent = S.quick.length; else if (!S.quick.length) wrap._normal?.();
+  }
+  document.dispatchEvent(new CustomEvent('quick-changed'));
+}
+// The top bar's Quick playlist button with a ✕ beside it that clears the list from any page (owner,
+// Dec 1, 2026). With more than one video, ✕ asks first in the same spot: "Clear 15? Clear | Cancel".
+async function quickClearAll() {
+  S.quick = []; refreshQuick();
+  try { S.quick = (await api('/quick/clear', {})).quick; } catch (err) { toast(err.message); }
+  refreshQuick();
+}
+function quickBar() {
+  const wrap = h('div', { class: 'qp-wrap', hidden: !S.quick.length });
+  const normal = () => wrap.replaceChildren(
+    h('button', { class: 'btn qp-btn', title: 'Play your quick playlist', onclick: playQuick },
+      icon('play'), h('span', { class: 'qp-l' }, 'Quick playlist'), h('span', { class: 'qp-n' }, String(S.quick.length))),
+    h('button', { class: 'btn qp-x', title: 'Clear the quick playlist', 'aria-label': 'Clear the quick playlist', onclick: () => {
+      if (S.quick.length < 2) { quickClearAll(); return; }
+      wrap.replaceChildren(h('span', { class: 'qp-ask' }, `Clear ${S.quick.length}?`),
+        h('button', { class: 'btn danger qp-yes', onclick: () => { quickClearAll(); normal(); } }, 'Clear'),
+        h('button', { class: 'btn quiet qp-no', onclick: normal }, 'Cancel'));
+    } }, icon('x')));
+  normal();
+  wrap._normal = normal;
+  return wrap;
+}
+const playQuick = () => { if (S.quick.length) go(`/watch?v=${encodeURIComponent(S.quick[0].id)}&list=${QUICK}`); };
+// The next video in the list opens (or the list is done).
+function quickAdvance(id) {
+  const at = S.quick.findIndex(v => v.id === id);
+  const next = at < 0 ? S.quick[0] : S.quick[at + 1];
+  if (next) go(`/watch?v=${encodeURIComponent(next.id)}&list=${QUICK}`);
+  else toast('That was the last video in your quick playlist.');
+}
+// The list beside the player while the quick playlist plays: Next, Clear, and the videos in order.
+function quickPanel(side, id, alive) {
+  side.hidden = false;
+  const box = h('div', { class: 'pl-panel qp-panel' });
+  side.prepend(box);
+  const draw = () => {
+    if (!alive()) return;
+    const at = S.quick.findIndex(v => v.id === id);
+    const next = at < 0 ? S.quick[0] : S.quick[at + 1];
+    const grid = videoGrid(S.quick, { compact: true, batch: 300, list: QUICK });
+    box.replaceChildren(
+      h('div', { class: 'qp-head' },
+        h('h2', {}, 'Quick playlist', h('span', { class: 'meta' }, ` · ${at >= 0 ? `${at + 1} / ` : ''}${S.quick.length}`)),
+        h('div', { class: 'toolbar' },
+          next ? h('button', { class: 'btn primary', title: `Next: ${next.title}`, onclick: () => quickAdvance(id) }, icon('play'), 'Next') : null,
+          h('button', { class: 'btn quiet', onclick: quickClearAll }, 'Clear'))),
+      S.quick.length ? h('div', { class: 'pl-scroll' }, grid) : h('p', { class: 'meta' }, 'Your quick playlist is empty.'));
+    // Played videos dimmed; the playing one highlighted and, with room, second from the top, so
+    // the one before it stays in view (owner, Dec 1, 2026).
+    const cards = [...grid.querySelectorAll('.card')];
+    cards.forEach((c, i) => c.classList.toggle('qp-played', at >= 0 && i < at));
+    const cur = cards[at];
+    if (cur) {
+      cur.classList.add('current');
+      const top = cards[at - 1] || cur;
+      const place = () => { const sc = box.querySelector('.pl-scroll'); if (sc && top.isConnected) sc.scrollTop += top.getBoundingClientRect().top - sc.getBoundingClientRect().top - 8; };
+      // Once now and once more after the page has settled (the panel can be drawn before it is shown).
+      requestAnimationFrame(place); setTimeout(place, 400);
+    }
+    // A second Next right under the player, beside theater and full screen, so it is always at hand.
+    const tools = document.querySelector('.watch .player-tools');
+    tools?.querySelector('.qp-next')?.remove();
+    if (tools && next) tools.prepend(h('button', { class: 'btn primary qp-next', title: `Next: ${next.title}`, onclick: () => quickAdvance(id) }, icon('play'), 'Next'));
+  };
+  draw();
+  document.addEventListener('quick-changed', draw);
+  onLeave(() => document.removeEventListener('quick-changed', draw));
 }
 
 // ---------------- Full title on hover (owner, Nov 30, 2026) ----------------
@@ -1455,6 +1567,7 @@ function drawTopbar(keep) {
       h('button', { class: 'icon-btn', 'aria-label': 'Forward', onclick: () => history.forward() }, icon('forward'))),
     form,
     h('div', { class: 'group' },
+      quickBar(),
       h('button', { class: 'icon-btn', 'aria-label': 'Switch light or dark', title: 'Switch light or dark', onclick: () => {
         const now = document.documentElement.getAttribute('data-theme');
         saveSetting({ theme: now === 'dark' ? 'light' : 'dark' });
@@ -1514,7 +1627,7 @@ async function route() {
     if (p === '/') await viewSubscriptions(view, alive);
     else if (p === '/home') await viewHome(view, alive);
     else if (p === '/explore') await viewExplore(view, alive, q.get('t') || 'news');
-    else if (p === '/watch' && /^(rumble:v[a-z0-9]{3,12}|odysee:[0-9a-f]{40}|bitchute:[A-Za-z0-9]{6,20})$/.test(q.get('v') || '')) await viewWatchSite(view, alive, q.get('v'));
+    else if (p === '/watch' && /^(rumble:v[a-z0-9]{3,12}|odysee:[0-9a-f]{40}|bitchute:[A-Za-z0-9]{6,20})$/.test(q.get('v') || '')) await viewWatchSite(view, alive, q.get('v'), q.get('list') === QUICK ? QUICK : '');
     else if (p === '/watch' && /^[\w-]{11}$/.test(q.get('v') || '')) await viewWatch(view, alive, q.get('v'), parseInt(q.get('t'), 10) || 0, /^[\w-]{10,64}$/.test(q.get('list') || '') ? q.get('list') : '');
     else if (p === '/playlist' && /^[\w-]{10,64}$/.test(q.get('list') || '')) await viewPlaylist(view, alive, q.get('list'));
     else if ((m = /^\/channel\/(UC[\w-]{22})$/.exec(p))) await viewChannel(view, alive, m[1]);
@@ -2042,7 +2155,7 @@ async function viewWatch(view, alive, id, startAt, listId = '') {
       player = new YT.Player('yt-player', {
         videoId: id,
         host: 'https://www.youtube.com',
-        playerVars: { autoplay: S.settings.autoplay ? 1 : 0, start: resumeAt, rel: 0, playsinline: 1, origin: location.origin, enablejsapi: 1 },
+        playerVars: { autoplay: S.settings.autoplay || listId === QUICK ? 1 : 0, start: resumeAt, rel: 0, playsinline: 1, origin: location.origin, enablejsapi: 1 },
         events: {
           onStateChange: e => {
             if (e.data === YT.PlayerState.PLAYING) {
@@ -2052,6 +2165,7 @@ async function viewWatch(view, alive, id, startAt, listId = '') {
             else if (e.data === YT.PlayerState.ENDED) {
               clearInterval(saveTimer); send(true);
               if (S.settings.dataSaver) return;
+              if (listId === QUICK) { quickAdvance(id); return; }
               if (listId) { playlistNext(listId, id).then(n => { if (n && alive()) go(`/watch?v=${n.id}&list=${encodeURIComponent(listId)}`); }); return; }
               if (S.settings.autoplayNext && nextUp) go(`/watch?v=${nextUp.id}`);
             }
@@ -2141,7 +2255,8 @@ async function viewWatch(view, alive, id, startAt, listId = '') {
       src: `https://www.youtube.com/live_chat?v=${encodeURIComponent(id)}&embed_domain=${encodeURIComponent(location.hostname)}${dark ? '&dark_theme=1' : ''}` }));
   }
   // Playing from a playlist: its list comes first, with this video marked.
-  if (listId) {
+  if (listId === QUICK) quickPanel(side, id, alive);
+  else if (listId) {
     side.hidden = false;
     const box = h('div', { class: 'pl-panel' }, h('div', { class: 'skel', style: null }));
     side.prepend(box);
@@ -2165,7 +2280,7 @@ async function viewWatch(view, alive, id, startAt, listId = '') {
 // The site's own embedded player, the title, the channel and the same buttons as a YouTube video.
 // Those players can't tell the page how far they got, so there is no resume and no progress bar:
 // opening the video marks it watched. Comments stay on the site (it doesn't let the app read them).
-async function viewWatchSite(view, alive, id) {
+async function viewWatchSite(view, alive, id, listId = '') {
   const label = SITE_LABEL[siteOf(id)];
   let theaterNow = S.settings.dataSaver ? false : null;
   const theater = () => theaterNow ?? S.settings.theater;
@@ -2298,6 +2413,7 @@ async function viewWatchSite(view, alive, id) {
   // Up Next: this channel's other recent videos, then your other channels' newest on the same site
   // (from what the VM already keeps). These players don't say when a video ends, so nothing plays
   // by itself; click the next one.
+  if (listId === QUICK) quickPanel(side, id, alive);
   if (S.settings.showUpNext && w.related?.length) side.append(h('h2', {}, 'Up Next'), videoGrid(w.related, { compact: true, batch: 40 }));
   if (!side.children.length) side.hidden = true;
 }
