@@ -1,7 +1,7 @@
 // Subscriptions feed. Channels are checked one at a time, spread out over
 // the refresh period, so YouTube sees a slow trickle and never a burst. This always runs: it is
 // how the app works (owner, Nov 28, 2026: the switch to turn it off was removed in 0.6.0).
-// Settings → "Check all channels now" checks every channel sooner, one at a time, once a day.
+// Settings → "Force check all channels now" checks every channel sooner, one at a time, once a day.
 // The browser page never asks YouTube for the feed; it only shows what the VM has.
 import * as store from './store.js';
 import * as youtube from './youtube.js';
@@ -274,7 +274,7 @@ function pruneUnsubscribed() {
   if (changed) store.save('feed', data);
 }
 
-// Settings → "Check all channels now": every channel, one at a time with a pause between them,
+// Settings → "Force check all channels now": every channel, one at a time with a pause between them,
 // at most once a day (owner, Nov 28, 2026: rare on purpose, so the app never looks like a bot).
 // When it last ran is kept in the feed file, so restarting the app doesn't reset the day.
 function manualAt() { return Math.max(state.manualAt, feedData().manualAt || 0); }

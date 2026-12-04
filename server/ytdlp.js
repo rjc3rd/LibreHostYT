@@ -159,19 +159,30 @@ export async function serve(req, res, url) {
   res.on('close', stop);
   const headers = { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0' };
   if (req.headers.range && /^bytes=\d*-\d*$/.test(req.headers.range)) headers.Range = req.headers.range;
-  let r;
-  try { r = await fetch(upstream, { headers, signal: ac.signal, redirect: 'follow' }); }
-  catch (err) { if (ac.signal.aborted) return; throw Object.assign(new Error('YouTube’s video server did not answer.'), { status: 502 }); }
-  // A redirect may only land on another of YouTube's video servers.
-  if (!allowedUpstream(r.url)) { stop(); throw Object.assign(new Error('YouTube’s video server sent the app somewhere else.'), { status: 502 }); }
+  // Redirects are followed by hand, a few at most, and each one may only lead to another of
+  // YouTube's video servers, so the app never even asks another host.
+  let r, at = upstream;
+  try {
+    for (let hops = 0; ; hops++) {
+      r = await fetch(at, { headers, signal: ac.signal, redirect: 'manual' });
+      if (r.status < 300 || r.status > 399 || !r.headers.get('location')) break;
+      const next = new URL(r.headers.get('location'), at).href;
+      r.body?.cancel().catch(() => {});
+      if (hops >= 4 || !allowedUpstream(next)) { stop(); throw Object.assign(new Error('YouTube’s video server sent the app somewhere else.'), { status: 502 }); }
+      at = next;
+    }
+  } catch (err) {
+    if (ac.signal.aborted && !err.status) return;
+    throw err.status ? err : Object.assign(new Error('YouTube’s video server did not answer.'), { status: 502 });
+  }
   if (r.status === 403 && m[2] === 'master.m3u8') cache.delete(id);
   if (!r.ok) { stop(); throw Object.assign(new Error(r.status === 403 ? 'YouTube refused this piece of the video. Reloading the page usually fixes it.' : `YouTube’s video server answered ${r.status}.`), { status: 502 }); }
   const type = r.headers.get('content-type') || '';
   const common = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
-  if (PLAYLIST.test(type) || m[2] === 'master.m3u8' || /\.m3u8$|\/hls_(variant|playlist)\//.test(new URL(r.url).pathname)) {
+  if (PLAYLIST.test(type) || m[2] === 'master.m3u8' || /\.m3u8$|\/hls_(variant|playlist)\//.test(new URL(at).pathname)) {
     const text = await r.text();
     if (text.length > 4e6) throw Object.assign(new Error('That playlist is too large.'), { status: 502 });
-    const body = rewritePlaylist(text, id, r.url);
+    const body = rewritePlaylist(text, id, at);
     res.writeHead(200, { ...common, 'Content-Type': 'application/vnd.apple.mpegurl' });
     res.end(req.method === 'HEAD' ? undefined : body);
     return;

@@ -437,7 +437,7 @@ async function api(req, url, body) {
     const site = byAddress(body.address);
     if (!site) throw httpError(400, 'That is not a channel address from Rumble, Odysee or BitChute. Copy it from the channel’s page; it looks like rumble.com/c/Name, odysee.com/@Name or bitchute.com/channel/Name.');
     const label = SITES[site].LABEL;
-    if (!siteOn(site)) throw httpError(400, `${label} is switched off. Turn it on in Settings → Sites first.`);
+    if (!siteOn(site)) throw httpError(400, `${label} is switched off. Turn it on in Settings → Search and sites first.`);
     const c = await SITES[site].add(body.address);
     const known = library.subscriptions().find(s => s.id.toLowerCase() === c.id.toLowerCase());
     if (known) { feed.fromSite(known.id, c.videos); return { subscriptions: library.subscriptions(), channel: { id: known.id, name: known.name }, already: true }; }
@@ -451,7 +451,7 @@ async function api(req, url, body) {
     const link = String(q.get('url') || '').trim().slice(0, 1000);
     for (const [key, mod] of Object.entries(SITES)) {
       if (!new RegExp(`^(https?://)?([a-z]+\\.)?${key}\\.com/`, 'i').test(link)) continue;
-      if (!siteOn(key)) throw httpError(400, `${mod.LABEL} is switched off in Settings → Sites, so its links don’t open here.`);
+      if (!siteOn(key)) throw httpError(400, `${mod.LABEL} is switched off in Settings → Search and sites, so its links don’t open here.`);
       const r = await mod.open(link);
       if (!r) throw httpError(400, `That ${mod.LABEL} link isn’t a channel or a video, so the app can’t open it.`);
       if (r.kind === 'channel') {
@@ -471,7 +471,7 @@ async function api(req, url, body) {
     const id = q.get('id') || '';
     if (!isChannel(id) || !isOther(id)) throw httpError(400, 'That is not a valid channel ID.');
     const mod = reader(id);
-    if (!siteOn(siteOf(id))) throw httpError(400, `${mod.LABEL} is switched off. Turn it on in Settings → Sites to open its channels here.`);
+    if (!siteOn(siteOf(id))) throw httpError(400, `${mod.LABEL} is switched off. Turn it on in Settings → Search and sites to open its channels here.`);
     const page = Math.min(500, Math.max(1, parseInt(q.get('page'), 10) || 1));
     const key = `${id}|${page}`;
     let c = siteChannels.get(key);
@@ -708,7 +708,10 @@ const server = http.createServer(async (req, res) => {
     throw httpError(404, 'There is nothing at that address.');
   } catch (err) {
     const status = err.status || 502;
-    if (status >= 500) console.error(`${req.method} ${url.pathname}: ${err.stack || err.message}`);
+    // A relayed piece's address holds YouTube's signed link (and this machine's address): the log
+    // gets only the video ID and the message.
+    const where = url.pathname.startsWith('/stream/') ? url.pathname.split('/').slice(0, 3).join('/') : url.pathname;
+    if (status >= 500) console.error(`${req.method} ${where}: ${where === url.pathname ? (err.stack || err.message) : err.message}`);
     if (!res.headersSent) res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify({ error: status >= 500 && !err.status ? 'YouTube did not answer as expected. Try again in a moment.' : err.message }));
   }

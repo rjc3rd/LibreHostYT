@@ -8,6 +8,31 @@ How the version numbers work: the last number (0.4.1, 0.4.2) goes up for fixes a
 improvements, which the app installs by itself at night. The middle number (0.5.0) goes up for
 new features, which the app offers and you install when you choose.
 
+## 1.4.0 (December 4, 2026)
+
+- Settings is easier to find your way around. Each box shows its title and its opening sentence,
+  and a click on the title or its arrow opens the rest. A new install opens with only Appearance
+  open, since choosing how the app looks is usually the first thing people do. The app remembers
+  which boxes you leave open.
+- You can put the Settings boxes in any order: drag a box by the grabber dots on its right, or
+  focus the dots and use the up and down arrow keys. "Reset the order" under the last box puts
+  them back. Your order is saved on your machine, like your other settings.
+- The boxes are in a new order: Appearance, Search and sites, Home, Subscriptions feed, Groups,
+  Watched videos, Player, Channel pages, Show or hide, Blocked and hidden, and Data. Updates is
+  now the last box, because it mostly runs on its own and the app announces a bigger update
+  when you open it.
+- Some boxes were combined. Search and the Rumble, Odysee and BitChute switches share the box
+  "Search and sites", and Blocked channels and "Hide videos whose titles contain" share the box
+  "Blocked and hidden". Data saver is now the last switch in Player.
+- Fixed: when a video was loading through yt-dlp and you left the page at the wrong moment, it
+  could start playing out of sight, so you heard it without seeing it.
+- Fixed: the fallback player's relay now checks every redirect before following it, so it only
+  ever connects to YouTube's video servers. The app's error log no longer keeps YouTube's video
+  links, which include your machine's internet address.
+- Wording brought up to date: the Blocked channels text now says that blocking a channel you
+  follow unsubscribes you from it, the message after an import no longer mentions a Refresh
+  button that is gone, and several descriptions name the new boxes.
+
 ## 1.3.0 (December 4, 2026)
 
 - Videos whose uploader does not allow YouTube's embedded player now play anyway. The player says

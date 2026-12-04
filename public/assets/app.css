@@ -477,6 +477,20 @@ input.input:focus, select.input:focus { border-color: var(--accent); outline: no
 .settings section { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 6px 20px; margin-bottom: 18px; }
 .settings h2 { font-size: 16.5px; font-weight: 700; letter-spacing: -.005em; margin: 18px 0 6px; }
 .settings .hint { color: var(--muted); font-size: 13px; margin: 0 0 8px; max-width: 70ch; }
+.settings .sec-head { display: flex; align-items: center; gap: 8px; }
+.settings .sec-head h2 { flex: 1; min-width: 0; margin: 0; }
+.sec-fold { display: flex; align-items: center; gap: 8px; width: 100%; padding: 14px 0; margin-left: -4px; border: 0; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.sec-fold svg { flex: none; width: 18px; height: 18px; color: var(--muted); transform: rotate(-90deg); transition: transform .15s; }
+.sec-fold[aria-expanded="true"] svg { transform: none; }
+.sec-fold:hover { color: var(--accent, var(--text)); }
+.settings section[data-sec] > .hint { margin: -6px 0 14px 22px; }
+.settings section.sec-open > .hint { margin-bottom: 8px; }
+.sec-grip { flex: none; display: grid; place-items: center; width: 34px; height: 34px; margin-right: -8px; border: 0; border-radius: 8px; background: none; color: var(--muted); cursor: grab; touch-action: none; }
+.sec-grip svg { width: 18px; height: 18px; }
+.sec-grip:hover, .sec-grip:focus-visible { color: var(--text); background: var(--surface-2); }
+.settings section.sec-dragging { position: relative; z-index: 2; box-shadow: var(--shadow); outline: 2px solid var(--accent); }
+body.sec-drag-on, body.sec-drag-on * { cursor: grabbing !important; user-select: none; }
+.settings .sec-reset { margin: -4px 0 18px; }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 13px 0; border-top: 1px solid var(--border); }
 .row:first-of-type { border-top: 0; }
 .row .l { min-width: 0; }

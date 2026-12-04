@@ -76,6 +76,9 @@ export const DEFAULTS = {
   groupPick: [],              // what Subscriptions shows: [] = All, else group ids and/or 'unassigned'
   groupSkip: [],              // with groupPick empty: the groups unticked from All (owner, Nov 30)
   groupsUnassignedAt: 0,      // where Unassigned sits among the groups in that row (0 = first, -1 = last)
+  // Settings page layout (owner, Dec 4, 2026): section ids, such as 'appearance' or 'show-or-hide'.
+  settingsOpen: ['appearance'], // the sections shown open; a new install opens on Appearance (owner, Dec 4)
+  settingsOrder: [],          // the sections in the owner's order; [] = the usual order
 };
 
 const LIMITS = {

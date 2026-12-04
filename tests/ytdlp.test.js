@@ -70,3 +70,26 @@ test('a wrong video ID is refused before yt-dlp runs', async () => {
   await assert.rejects(y.lookup('../../etc'), /not a YouTube video ID/);
   await assert.rejects(y.lookup('-oProxyCmd=x'), /not a YouTube video ID/);
 });
+
+// Bug check, Dec 4, 2026: redirects used to be followed first and checked afterwards, so the VM
+// could be made to ask another address once. Now each hop is checked before it is asked.
+test('the relay follows a redirect only to another of YouTube’s video servers', async () => {
+  const realFetch = globalThis.fetch;
+  const A = 'https://r1.googlevideo.com/videoplayback?a=1', B = 'https://r2.googlevideo.com/videoplayback?b=1';
+  const asked = [];
+  const run = async (routes) => {
+    asked.length = 0;
+    globalThis.fetch = async u => { asked.push(u); const r = routes[u] || {}; return new Response('piece', { status: r.status ?? 200, headers: r.headers ?? { 'content-type': 'video/mp4' } }); };
+    const res = { headersSent: false, code: 0, writeHead(c) { this.code = c; this.headersSent = true; }, end() {}, write() { return true; }, on() { return this; }, once() { return this; }, emit() { return false; }, removeListener() { return this; } };
+    await y.serve({ headers: {}, method: 'GET' }, res, new URL(`http://x${y.relayPath(ID, A)}`));
+    return res.code;
+  };
+  try {
+    assert.equal(await run({ [A]: { status: 302, headers: { location: B } } }), 200);
+    assert.deepEqual(asked, [A, B]);
+    await assert.rejects(run({ [A]: { status: 302, headers: { location: 'http://127.0.0.1:8080/api/state' } } }), /somewhere else/);
+    assert.deepEqual(asked, [A]);
+    await assert.rejects(run({ [A]: { status: 302, headers: { location: B } }, [B]: { status: 302, headers: { location: A } } }), /somewhere else/);
+    assert.equal(asked.length, 5);
+  } finally { globalThis.fetch = realFetch; }
+});

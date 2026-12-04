@@ -27,14 +27,15 @@ project. LibreHost YT is unofficial and not affiliated with YouTube or Google.
   with a pause in between. Each channel is checked according to how often it
   posts: a very busy channel every 20 minutes, a quiet one once a day. The
   Channels page shows each channel's level, and you can pin a different one. On an open Subscriptions page, a
-  button counts new videos as they arrive and adds them when you click it, or by
-  itself a few minutes later.
+  button counts new videos as they arrive and adds them when you click it, or
+  automatically a few minutes later.
 - **No Google account, no sign-in.** Your subscriptions, watch history and
   settings stay on your machine.
 - **Plays through YouTube's official embedded player**, straight from YouTube to
-  your browser. The app never downloads or relays video streams, the part that
-  keeps breaking other front ends. When YouTube changes its stream formats,
-  playback keeps working.
+  your browser. The app does not download or relay video streams, the part that
+  keeps breaking other front ends, so playback keeps working when YouTube changes
+  its stream formats. The one exception is a video whose uploader blocks YouTube's
+  player: that one plays through yt-dlp on your machine (see [How it works](#how-it-works)).
 - **Fewer ads in our testing.** In our tests, videos in LibreHost YT showed far
   fewer ads than the same browser on youtube.com, even without extensions. This
   is how YouTube treats its embedded player today, not something the app
@@ -56,7 +57,7 @@ project. LibreHost YT is unofficial and not affiliated with YouTube or Google.
   each page shows. See [Other sites](#other-sites).
 - **Quick playlist.** Tick the box on any video's thumbnail, on any page, and it joins your
   quick playlist; a button at the top counts them. Click it to play them in the order you
-  ticked, even with autoplay off. YouTube videos move on by themselves; for the other sites,
+  ticked, even with autoplay off. YouTube videos move on automatically; for the other sites,
   a Next button under the player moves on. A ✕ beside the button clears the list.
 - **Groups:** sort your channels into groups such as camping, garage or
   news, and pick which ones Subscriptions shows. A channel can be in several
@@ -139,13 +140,14 @@ Explore: YouTube's News, Sports, Live and Music pages for your region:
 
 ![The Explore page showing music playlists](screenshots/explore.webp)
 
-Settings: automatic updates, groups, and the five color themes, each in dark and light:
+Settings, where each box opens with a click and can be dragged into the order you like: the
+five color themes, each in dark and light, then groups and automatic updates:
 
-![Settings, Updates section with the switch for automatic small updates](screenshots/settings-updates.webp)
+![Settings as it first opens, with the Appearance box and its five color themes](screenshots/settings-colors.webp)
 
-![Settings, Groups section](screenshots/settings-groups.webp)
+![Settings, the Groups box opened](screenshots/settings-groups.webp)
 
-![Settings, color themes](screenshots/settings-colors.webp)
+![Settings, the Updates box with the switch for automatic small updates](screenshots/settings-updates.webp)
 
 ## Requirements
 
@@ -161,7 +163,7 @@ Give it 1–2 CPUs, 2 GB of memory and 10–20 GB of disk. Give LibreHost YT its
 machine: the installer takes over the web server (nginx) on it, like Pi-hole does.
 Don't use a machine that already hosts other websites or services. The installer refuses a
 machine with a desktop or a login screen, such as your everyday computer, because it
-installs all system updates by itself and restarts the machine at night when an update
+installs all system updates automatically and restarts the machine at night when an update
 needs it.
 
 ### Setting up Debian (recommended way)
@@ -195,8 +197,8 @@ ssh you@<VM's IP>
 Then download LibreHost YT, unpack it and run the installer, all on the machine:
 
 ```
-wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v1.3.0.tar.gz
-tar -xzf v1.3.0.tar.gz && cd LibreHostYT-1.3.0
+wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v1.4.0.tar.gz
+tar -xzf v1.4.0.tar.gz && cd LibreHostYT-1.4.0
 sudo bash install.sh
 ```
 
@@ -222,11 +224,12 @@ It ends with:
 LibreHost YT is running. Open:  http://<VM's IP>/
 ```
 
-Open that address in your browser. Your Subscriptions page already has eight
-popular channels to start with (SmarterEveryDay, Steve Mould, JerryRigEverything,
-Mrwhosetheboss, NileRed, Veritasium, NetworkChuck and Wolfgang's Channel). One channel starts out blocked: Roel
-Van de Paar, whose millions of automated videos read out Stack Exchange questions
-and crowd tech searches. Settings → Blocked channels unblocks it with one click. Import your own list, or unsubscribe from them. Everything the installer
+Open that address in your browser. Your Subscriptions page already has 20 popular
+channels from all four sites to start with, sorted into four example groups: Science, Tech,
+Commentary, and News & Politics. One channel starts out blocked: Roel Van de Paar, whose
+millions of automated videos read out Stack Exchange questions and crowd tech searches.
+Settings → Blocked and hidden unblocks it with one click. Import your own list, or
+unsubscribe from the starter channels. Everything the installer
 printed is also in `/var/log/librehost-yt-install.log`.
 
 The address `http://librehost-yt.local/` works too on most computers and
@@ -379,17 +382,17 @@ YouTube's terms do not allow ad blockers.
 
 - **Autoplay** may wait for a click on a pasted link or a fresh tab. Browsers block
   sound until you have clicked on the page.
-- **Search suggestions** (on by default, Settings → Search) send what you type from
+- **Search suggestions** (on by default, Settings → Search and sites) send what you type from
   your machine to YouTube.
 - **Video quality** is chosen by YouTube's player. Its gear menu sets one exactly.
-  Data saver (Settings) makes the player smaller, so YouTube tends to pick less.
+  Data saver (Settings → Player) makes the player smaller, so YouTube tends to pick less.
 - **Members-only videos** are hidden by default. Only a channel's paying members
   can play them.
 
 ## Other sites
 
 LibreHost YT is a YouTube app first, but it can also follow channels on **Rumble**,
-**Odysee** and **BitChute**. Each has its own switch in Settings → Sites. A new install
+**Odysee** and **BitChute**. Each has its own switch in Settings → Search and sites. A new install
 starts with a few popular channels from each, so you can see how it works; unsubscribe
 from any of them, or switch a site off to hide its channels and videos and stop
 checking them. Your subscriptions there are kept for when you switch it back on.
@@ -452,26 +455,26 @@ Everything is added to what you have. A ticked box removes the starter channels
 
 ## Updates
 
-- **Debian updates install by themselves** every night (Debian's
+- **Debian updates install automatically** every night (Debian's
   `unattended-upgrades`, all Debian updates, not only security ones). When an update
-  needs a restart, the machine restarts at 04:00 and the app starts by itself.
+  needs a restart, the machine restarts at 04:00 and the app starts again on its own.
   To turn this off:
   `sudo rm /etc/apt/apt.conf.d/52librehost-yt-upgrades /etc/apt/apt.conf.d/20auto-upgrades`
-- **App updates install by themselves too,** if you leave them on. Every night between 02:30
+- **App updates install automatically too,** if you leave them on. Every night between 02:30
   and 03:15 the app asks GitHub whether a newer version of LibreHost YT is out. If the machine is
   off at that time, the check runs shortly after it next starts.
   - **Small updates** (the last number goes up, for example 0.4.1 to 0.4.2) fix problems or make
-    small improvements. The app installs them by itself and tells you what changed the next
+    small improvements. The app installs them automatically and tells you what changed the next
     time you open it.
   - **Bigger updates** (the middle number goes up, for example 0.4 to 0.5) bring new features.
-    The app never installs them by itself. It tells you about them, and you install them with
+    The app never installs them on its own. It tells you about them, and you install them with
     the Install button in Settings → Updates when you choose.
   - **Your data is kept.** Updates keep your subscriptions, history and settings. Right before
     each update, the app saves a copy of them. If the new version does not start, the app goes
     back to the version that worked, puts that copy back so everything is as it was before the
     update, and says so in Settings → Updates. The two most recent copies are kept in
     `/var/backups/librehost-yt-updates`.
-  - **To turn it off,** use the first switch in Settings → Updates. The app then does not check
+  - **To turn it off,** use the first switch in Settings → Updates, the last box on the page. The app then does not check
     at all, and you can still use Check now whenever you like. The check sends nothing about you
     to GitHub, although GitHub does see your internet address, as with any website you visit.
   - **By hand:** you can also download a newer version the same way you installed it (the newest
