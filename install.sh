@@ -80,7 +80,7 @@ if [[ -n $TZ_FLAG && $TZ_FLAG != UTC && $TZ_FLAG != Etc/UTC ]] && ! { [[ $TZ_FLA
   die "--timezone $TZ_FLAG: that is not a time zone name this machine knows. Use a name such as America/Chicago or Europe/Berlin (list them all with: timedatectl list-timezones)."
 fi
 
-STEP=0; TOTAL=12; STEP_NAME=""
+STEP=0; TOTAL=13; STEP_NAME=""
 step() { STEP=$((STEP + 1)); STEP_NAME=$1; printf '\n\033[1m[%d/%d] %s\033[0m\n' "$STEP" "$TOTAL" "$1"; }
 trap 'rc=$?; printf "\n\033[1;31mStopped at step %s (%s), line %s.\033[0m\n" "$STEP" "$STEP_NAME" "$LINENO" >&2; printf "Full log: sudo less %s\nRun the same command again with --debug for more detail.\n" "$LOG" >&2; exit $rc' ERR
 
@@ -90,7 +90,8 @@ APT_OPTS=(-y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-co
 # ---------------- uninstall ----------------
 if [[ -n $UNINSTALL ]]; then
   bold "Removing LibreHost YT"
-  systemctl disable --now $APP.service $APP-cert.timer $APP-update.timer $APP-update.path 2>/dev/null || true
+  systemctl disable --now $APP.service $APP-cert.timer $APP-update.timer $APP-update.path $APP-ytdlp.timer $APP-ytdlp.path 2>/dev/null || true
+  rm -f /etc/systemd/system/$APP-ytdlp.service /etc/systemd/system/$APP-ytdlp.timer /etc/systemd/system/$APP-ytdlp.path
   rm -f /etc/systemd/system/$APP.service /etc/systemd/system/$APP-cert.service /etc/systemd/system/$APP-cert.timer
   rm -f /etc/systemd/system/$APP-update.service /etc/systemd/system/$APP-update.timer /etc/systemd/system/$APP-update.path
   rm -f /usr/local/sbin/$APP-cert; rm -rf /usr/local/lib/$APP /var/cache/$APP-update /var/lib/$APP-updates "$DATA.restore"
@@ -374,6 +375,14 @@ $PROXY
         client_max_body_size 40m;
 $PROXY
     }
+    # Fallback player (yt-dlp): video pieces pass straight through, never into nginx's disk
+    # buffer, and their addresses are not logged.
+    location /stream/ {
+        proxy_buffering off;
+        proxy_request_buffering off;
+        access_log off;
+$PROXY
+    }
     location / {
 $PROXY
     }
@@ -407,7 +416,73 @@ nginx -t -q || die "nginx did not accept the new site settings (see the lines ab
 systemctl enable nginx >/dev/null 2>&1
 systemctl reload-or-restart nginx
 
-# ---------------- 9. services ----------------
+# ---------------- 9. yt-dlp ----------------
+# The fallback player (owner, Dec 4, 2026): when an uploader does not allow YouTube's embedded
+# player, the app plays the video through yt-dlp on this machine. The app's own copy comes
+# straight from yt-dlp's GitHub releases (Debian's package falls behind YouTube's changes too
+# quickly), checked against the checksum list published with it. Root keeps it current: every
+# night, and soon after the app finds that it fails. Without it the app still works; such
+# videos then only get a Watch on YouTube button.
+step "yt-dlp for the fallback player"
+YTDLP=/usr/local/lib/$APP/yt-dlp
+install -d -m 0755 /usr/local/lib/$APP
+command -v python3 >/dev/null || apt-get "${APT_OPTS[@]}" install --no-install-recommends python3 || true
+if ! command -v python3 >/dev/null; then
+  say "  Skipped: Python 3 is missing and could not be installed, so the fallback player is off."
+elif [[ -x $YTDLP ]] && "$YTDLP" --version >/dev/null 2>&1; then
+  say "  yt-dlp $("$YTDLP" --version) is already here (it updates itself every night)."
+else
+  T=$(mktemp -d)
+  if curl -fsSL --retry 2 -o "$T/yt-dlp" https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp \
+     && curl -fsSL --retry 2 -o "$T/SUMS" https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS \
+     && (cd "$T" && grep ' yt-dlp$' SUMS | sha256sum -c --quiet -); then
+    install -m 0755 -o root -g root "$T/yt-dlp" "$YTDLP"
+    say "  Installed yt-dlp $("$YTDLP" --version) from GitHub (checksum matched)."
+  else
+    say "  Could not download yt-dlp from GitHub just now, so the fallback player is off."
+    say "  Running this installer again later puts it in."
+  fi
+  rm -rf "$T"
+fi
+cat >/etc/systemd/system/$APP-ytdlp.service <<EOF
+[Unit]
+Description=LibreHost YT: update yt-dlp (the fallback player) from its GitHub releases
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=$YTDLP
+
+[Service]
+Type=oneshot
+ExecStartPre=-/bin/rm -f $DATA/ytdlp-update-request
+ExecStart=$YTDLP --update
+TimeoutStartSec=10min
+Nice=10
+EOF
+cat >/etc/systemd/system/$APP-ytdlp.timer <<EOF
+[Unit]
+Description=LibreHost YT: nightly yt-dlp update
+
+[Timer]
+OnCalendar=*-*-* 03:45
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+cat >/etc/systemd/system/$APP-ytdlp.path <<EOF
+[Unit]
+Description=LibreHost YT: update yt-dlp when the app finds that it fails
+
+[Path]
+PathExists=$DATA/ytdlp-update-request
+Unit=$APP-ytdlp.service
+
+[Install]
+WantedBy=paths.target
+EOF
+
+# ---------------- 10. services ----------------
 step "Starting the app"
 install -m 0644 "$SRC/installer/$APP.service" /etc/systemd/system/$APP.service
 cat >/etc/systemd/system/$APP-cert.service <<EOF
@@ -471,11 +546,11 @@ Unit=$APP-update.service
 WantedBy=paths.target
 EOF
 systemctl daemon-reload
-systemctl enable $APP.service $APP-cert.timer $APP-update.timer $APP-update.path >/dev/null 2>&1
-systemctl start $APP-cert.timer $APP-update.timer $APP-update.path
+systemctl enable $APP.service $APP-cert.timer $APP-update.timer $APP-update.path $APP-ytdlp.timer $APP-ytdlp.path >/dev/null 2>&1
+systemctl start $APP-cert.timer $APP-update.timer $APP-update.path $APP-ytdlp.timer $APP-ytdlp.path
 systemctl restart $APP.service
 
-# ---------------- 10. automatic updates ----------------
+# ---------------- 11. automatic updates ----------------
 step "Automatic updates and restarts"
 cat >/etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
 APT::Periodic::Update-Package-Lists "1";
@@ -508,7 +583,7 @@ systemctl daemon-reload
 systemctl enable --now apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
 say "  Debian updates install by themselves every night; the machine restarts at 04:00 when one needs it."
 
-# ---------------- 11. check ----------------
+# ---------------- 12. check ----------------
 step "Checking that it works"
 ok=""
 for _ in $(seq 1 30); do
@@ -521,7 +596,7 @@ curl -fsS --cacert "$ETC/ca.crt" "https://$IP/healthz" >/dev/null || die "HTTPS 
 curl -fsS --cacert "$ETC/ca.crt" "https://$IP:8443/healthz" >/dev/null || die "The HTTPS check port (8443) does not answer."
 say "  App, HTTP and HTTPS all answer."
 
-# ---------------- 12. done ----------------
+# ---------------- 13. done ----------------
 step "Done"
 say ""
 bold "LibreHost YT is running. Open:  http://$IP/"

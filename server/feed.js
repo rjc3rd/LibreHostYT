@@ -252,6 +252,7 @@ export function forget(id, groups = []) {
   if (!ch.goneAt) ch.goneAt = Date.now();
   // Its groups come back too when it is followed again within the 30 days (owner, Nov 28).
   if (groups?.length) ch.goneGroups = groups;
+  else delete ch.goneGroups;
   store.saveSoon('feed', data, FEED_SAVE_MS);
   channels.touch(id, true);
 }

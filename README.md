@@ -5,7 +5,8 @@
 LibreHost YT tracks nothing. It has no telemetry and never phones home: there is no account and
 no sign-in, and your subscriptions, history and settings stay on your own machine. On its own, it
 contacts only the sites of the channels you follow, to check them for new videos, and GitHub once a
-night, to see whether a newer version exists (you can turn that check off in Settings). Ad
+night, to see whether a newer version of the app or of yt-dlp exists (you can turn off the app's own
+check in Settings). Ad
 blocking and sponsor skipping are left to your browser, with extensions such as uBlock Origin and
 SponsorBlock.
 
@@ -93,9 +94,21 @@ you: YouTube's own suggestions, and its News, Sports, Live and Music pages.
 
 **Your browser plays the video, straight from YouTube.** When you pick a video, the page
 opens YouTube's official embedded player, the same player YouTube offers for other
-websites, and your browser streams the video directly from YouTube. The app never
-downloads, stores or passes on the video. This is also why playback keeps working when
-YouTube changes its video formats, the change that keeps breaking other front ends.
+websites, and your browser streams the video directly from YouTube. Apart from the fallback
+described next, the app never downloads, stores or passes on the video. This is also why
+playback keeps working when YouTube changes its video formats, the change that keeps
+breaking other front ends.
+
+**When an uploader blocks YouTube's player, the app falls back to yt-dlp.** Some uploaders
+do not allow their videos to play in YouTube's embedded player anywhere but youtube.com.
+For those videos only, the app plays them through [yt-dlp](https://github.com/yt-dlp/yt-dlp),
+the well-known open-source video tool, which the installer puts on your machine straight
+from yt-dlp's own releases and keeps up to date every night. Your machine then passes the
+video through to your browser as it plays, without saving any of it to disk. The player
+tells you when this happens, because such a video takes a few seconds longer to start. If
+YouTube changes something that yt-dlp cannot handle yet, the player offers a Watch on
+YouTube button instead. Videos from Rumble, Odysee and BitChute always play in their own
+sites' players.
 
 **Ads.** The app is not an ad blocker and does nothing to remove ads. In our use so far,
 though, videos in the app's player have shown far fewer ads than youtube.com in the same
@@ -182,8 +195,8 @@ ssh you@<VM's IP>
 Then download LibreHost YT, unpack it and run the installer, all on the machine:
 
 ```
-wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v0.9.1.tar.gz
-tar -xzf v0.9.1.tar.gz && cd LibreHostYT-0.9.1
+wget https://github.com/rjc3rd/LibreHostYT/archive/refs/tags/v1.3.0.tar.gz
+tar -xzf v1.3.0.tar.gz && cd LibreHostYT-1.3.0
 sudo bash install.sh
 ```
 
@@ -407,9 +420,10 @@ Don't run LibreHost YT on a rented server or in the cloud:
 
 ## YouTube's terms, honestly
 
-Playback uses YouTube's official embedded player. But channel lists, Home, Up Next,
-search and comments are read from YouTube's public pages without YouTube's official
-API, the way FreeTube does. That is against YouTube's terms. YouTube can change its
+Playback uses YouTube's official embedded player, except for videos whose uploader blocks
+it, which play through yt-dlp. Channel lists, Home, Up Next, search and comments are read
+from YouTube's public pages without YouTube's official API, the way FreeTube does. Both of
+these are against YouTube's terms. YouTube can change its
 pages and break those parts at any time; playback usually keeps working. Small
 personal use from a home address is low-risk in practice. But if YouTube ever
 blocks your address (for example "confirm you're not a bot"), that affects your

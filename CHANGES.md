@@ -8,6 +8,28 @@ How the version numbers work: the last number (0.4.1, 0.4.2) goes up for fixes a
 improvements, which the app installs by itself at night. The middle number (0.5.0) goes up for
 new features, which the app offers and you install when you choose.
 
+## 1.3.0 (December 4, 2026)
+
+- Videos whose uploader does not allow YouTube's embedded player now play anyway. The player says
+  why and falls back to yt-dlp on your machine, which passes the video through to the page without
+  saving it, so these videos take a few seconds longer to start. Before, they showed only a Watch
+  on YouTube button. The update installs yt-dlp from its own GitHub releases and keeps it current.
+- The watch page has a Block button right after Subscribe, and Save moved next to the
+  YouTube button. It keeps the channel's videos out of Home,
+  Up Next and search, the video keeps playing, and a second click unblocks the channel.
+- Blocking a channel you follow unsubscribes you from it too, after asking first ("Unsubscribe and
+  block?"). Its groups are not kept, so following it again later starts it under Unassigned. Undo,
+  right after, puts back both the subscription and its groups.
+- Every button that leads to YouTube, Rumble, Odysee or BitChute now opens in a new tab, so the app
+  stays open in its own tab.
+- The Copy link button is gone from the watch page. To copy a video's link, right-click the site
+  button beside Save. The ⋮ menu no longer has "Open in another tab", because "Open on YouTube"
+  already opens a new tab.
+- While the "Members-only videos" switch is off, channel pages and playlists hide members-only
+  videos too, as Subscriptions, Home and search already did.
+- Words in "Hide videos whose titles contain" now hide videos on channel pages and in playlists
+  as well, as the setting already promised.
+
 ## 1.2.0 (December 1, 2026)
 
 - The History page looks like the Channels page: site buttons after the title and the same search

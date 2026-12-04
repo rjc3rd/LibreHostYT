@@ -18,11 +18,13 @@ import * as starter from './starter.js';
 import * as importer from './importer.js';
 import * as netguard from './netguard.js';
 import * as updates from './updates.js';
+import * as ytdlp from './ytdlp.js';
 import { SITES, reader, siteOn, byAddress } from './sites.js';
 import { isChannel, isVideo, isOther, siteOf } from './ids.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = path.join(ROOT, 'public');
+const HLS_JS = path.join(ROOT, 'node_modules', 'hls.js', 'dist', 'hls.min.js');
 const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '127.0.0.1';
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
@@ -88,6 +90,8 @@ const csp = host => [
   "script-src 'self' https://www.youtube.com https://s.ytimg.com",
   "frame-src https://www.youtube.com https://www.youtube-nocookie.com https://rumble.com https://odysee.com https://www.bitchute.com",
   "style-src 'self'",
+  // The fallback player (yt-dlp) plays through a blob: address the browser makes itself.
+  "media-src 'self' blob:",
   `connect-src 'self'${host ? ` https://${host}:${CHECK_PORT}` : ''}`,
   "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
 ].join('; ');
@@ -118,9 +122,15 @@ function filterList(items, { keepWatched = true, keepLive = false, keepUpcoming 
   }).map(v => { const h = hist[v.id]; return h ? { ...v, watched: true, progress: h.progress } : v; });
 }
 
+// Lists opened on purpose (channel pages, their tabs, playlists): little else is filtered out.
+// Members-only videos follow their switch, since they can't be played, and blocked words hide
+// videos here too, because a blocked word means everywhere (owner, Dec 3, 2026).
 function markWatched(items) {
+  const s = settings.get();
   const hist = library.history();
-  return items.map(v => (hist[v.id] ? { ...v, watched: true, progress: hist[v.id].progress } : v));
+  const words = s.blockedWords.map(w => w.toLowerCase());
+  return items.filter(v => (s.showMembersOnly || !v.members) && !(words.length && words.some(w => (v.title || '').toLowerCase().includes(w))))
+    .map(v => (hist[v.id] ? { ...v, watched: true, progress: hist[v.id].progress } : v));
 }
 
 // ---- Home: YouTube's own picks, or a mix of Up Next lists as a fallback ----
@@ -349,13 +359,12 @@ async function api(req, url, body) {
     const list = rec?.videos?.length ? rec.videos : c.videos;
     const shown = list.slice(0, 30);
     const more = list.length > 30 || (rec && !rec.end && rec.token) ? `stored:${c.id || id}:${shown.length}` : (rec?.end ? null : c.more);
-    const hist = library.history();
-    return { ...c, more, videos: shown.map(v => ({ ...v, channelId: c.id, channelName: c.name, ...(hist[v.id] ? { watched: true, progress: hist[v.id].progress } : {}) })) };
+    return { ...c, more, videos: markWatched(shown.map(v => ({ ...v, channelId: c.id, channelName: c.name }))) };
   }
   if (m === 'GET' && p === '/playlist') {
     const list = q.get('list') || '';
     if (!/^[\w-]{10,64}$/.test(list)) throw httpError(400, 'That is not a valid playlist ID.');
-    // Opened on purpose, like a channel page: nothing is filtered out, watched ones are marked.
+    // Opened on purpose, like a channel page: watched ones are marked (see markWatched).
     const r = await youtube.playlist(list);
     return { ...r, videos: markWatched(r.videos.map(v => ({ ...v, channelId: v.channelId || r.channelId, channelName: v.channelName || r.channelName }))) };
   }
@@ -369,8 +378,7 @@ async function api(req, url, body) {
       const blocked = new Set(library.blocked().map(b => b.id));
       return { channels: r.channels.filter(x => !blocked.has(x.id)) };
     }
-    const hist = library.history();
-    return { ...r, videos: r.videos.map(v => (hist[v.id] ? { ...v, watched: true, progress: hist[v.id].progress } : v)) };
+    return { ...r, videos: markWatched(r.videos) };
   }
   if (m === 'GET' && p === '/channel-sorted') {
     const id = q.get('id') || '';
@@ -379,14 +387,12 @@ async function api(req, url, body) {
     const r = rec?.videos?.length
       ? { videos: rec.videos.slice(0, 30), more: rec.videos.length > 30 || (!rec.end && rec.token) ? `stored:${id}:${Math.min(30, rec.videos.length)}` : null }
       : await youtube.channelSorted(id, q.get('sort') || '', q.get('from') || '');
-    const hist = library.history();
-    return { ...r, videos: r.videos.map(v => (hist[v.id] ? { ...v, watched: true, progress: hist[v.id].progress } : v)) };
+    return { ...r, videos: markWatched(r.videos) };
   }
   if (m === 'GET' && p === '/channel-more') {
     const h = q.get('h') || '';
     const r = h.startsWith('stored:') ? await olderVideos(h) : await youtube.channelMore(h);
-    const hist = library.history();
-    return { ...r, videos: r.videos.map(v => (hist[v.id] ? { ...v, watched: true, progress: hist[v.id].progress } : v)) };
+    return { ...r, videos: markWatched(r.videos) };
   }
 
   // Busyness levels (0.7.0): what the Channels page shows, and pinning a level by hand.
@@ -477,9 +483,8 @@ async function api(req, url, body) {
         try { feed.fromSite(id, c.page.videos); library.updateChannelInfo(id, { name: c.page.name, avatar: c.page.avatar }); } catch (err) { console.error(`site channel: ${err.message}`); }
       }
     }
-    const hist = library.history();
     return { ...c.page, site: siteOf(id), siteLabel: mod.LABEL, page,
-      videos: c.page.videos.map(v => ({ ...v, channelId: id, channelName: c.page.name, ...(hist[v.id] ? { watched: true, progress: hist[v.id].progress } : {}) })) };
+      videos: markWatched(c.page.videos.map(v => ({ ...v, channelId: id, channelName: c.page.name }))) };
   }
   // A video from another site for the watch page: from the feed or Home's picks (no request), else
   // from History or Saved with one request to the site. The description costs one request (kept an
@@ -528,7 +533,14 @@ async function api(req, url, body) {
     return { groups: list, settings: st };
   }
   if (m === 'POST' && p === '/groups/assign') return { subscriptions: library.assignGroups(body.channels, String(body.mode || ''), body.groups) };
-  if (m === 'POST' && p === '/block') return { blocked: library.block(body) };
+  if (m === 'POST' && p === '/block') {
+    // Blocking a followed channel (owner, Dec 3, 2026) means being done with it: it is unsubscribed
+    // too, and its groups are not remembered, so following it again later starts it unassigned.
+    // Its stored videos stay for the usual 30 days. The groups go back to the page for Undo.
+    const sub = body.unsubscribe ? library.subscriptions().find(x => x.id === body.id) : null;
+    if (sub) { library.unsubscribe(sub.id); feed.forget(sub.id, []); }
+    return { blocked: library.block(body), subscriptions: library.subscriptions(), groups: sub?.groups || [] };
+  }
   if (m === 'POST' && p === '/unblock') return { blocked: library.unblock(body.id) };
 
   if (m === 'POST' && p === '/progress') {
@@ -580,6 +592,14 @@ async function api(req, url, body) {
   if (m === 'POST' && p === '/restore') return backup.restore(body.data, body.mode === 'replace' ? 'replace' : 'merge', VERSION);
   if (m === 'POST' && p === '/subscriptions/remove-all') return backup.removeAllSubscriptions(VERSION);
   if (m === 'POST' && p === '/subscriptions/undo-remove-all') return backup.undoRemoveAll();
+  // Fallback player: is yt-dlp here, and can it find this video? (Finding it first gives a plain
+  // message when it can't, and the playlist is then ready when the player asks for it.)
+  if (m === 'GET' && p.startsWith('/stream/')) {
+    const id = p.slice(8);
+    if (!VID.test(id)) throw httpError(400, 'That is not a YouTube video ID.');
+    const r = await ytdlp.lookup(id);
+    return { ok: true, duration: r.duration, live: r.live, src: `/stream/${id}/master.m3u8` };
+  }
   throw httpError(404, 'The app does not know that request.');
 }
 
@@ -663,6 +683,13 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/img/')) { await images.serve(req, res, url); return; }
+    // Fallback player: the video's playlist and pieces, passed through memory (server/ytdlp.js).
+    if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/stream/')) {
+      await ytdlp.serve(req, res, url);
+      return;
+    }
+    // hls.js, the player library the fallback player uses (loaded only when it is needed).
+    if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/assets/vendor/hls.min.js') { sendFile(res, HLS_JS, 'max-age=86400'); return; }
     // The local certificate authority, public part only, for "Want Not secure gone?".
     if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/certificate.crt') {
       if (!httpsInfo().available) throw httpError(404, 'This install has no certificate authority of its own.');

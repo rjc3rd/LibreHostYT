@@ -396,8 +396,12 @@ button { cursor: pointer; }
 .player { position: relative; aspect-ratio: 16 / 9; background: #000; border-radius: 14px; overflow: hidden; }
 .watch.theater .player { max-height: calc(100dvh - 150px); width: 100%; margin: 0 auto; border-radius: 12px; }
 .player iframe, .player > div { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.player > video { position: absolute; inset: 0; width: 100%; height: 100%; background: #000; }
+.via-ytdlp { align-self: center; margin-right: 6px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--muted); border: 1px solid var(--border); cursor: help; white-space: nowrap; }
 .player .fallback { position: absolute; inset: 0; display: grid; place-content: center; gap: 14px; text-align: center; padding: 20px; color: #e5e5e5; background: radial-gradient(circle at center, #1d1d22, #000); }
 .player .fallback p { margin: 0; max-width: 440px; }
+.player .fallback p.why { font-size: 17px; font-weight: 600; }
+.player .fallback p.how { margin-top: -6px; font-size: 15px; color: #bdbdbd; }
 .watch .info { grid-column: 1; min-width: 0; }
 .watch .side { grid-column: 2; grid-row: 1 / span 3; min-width: 0; }
 .watch.theater .side { grid-row: 2 / span 2; }
@@ -964,3 +968,7 @@ body.gdrag-on, body.gdrag-on * { cursor: grabbing !important; }
 .qp-wrap .qp-x svg { width: 15px; height: 15px; }
 .qp-wrap .qp-ask { font-size: 13.5px; font-weight: 600; white-space: nowrap; }
 .qp-wrap .qp-yes, .qp-wrap .qp-no { height: 34px; }
+
+/* Block on a followed channel asks first in the same spot (owner, Dec 3, 2026). */
+.block-wrap { display: inline-flex; align-items: center; gap: 6px; }
+.block-ask { font-size: 13.5px; font-weight: 600; white-space: nowrap; }

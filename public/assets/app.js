@@ -222,7 +222,7 @@ async function openChannelByName(view, alive, kind, name) {
     if (!alive()) return;
     const yt = `https://www.youtube.com/${kind}${encodeURIComponent(name)}`;
     view.replaceChildren(h('div', { class: 'empty' }, h('h2', {}, 'This channel could not be opened'), h('p', {}, err.message),
-      h('a', { class: 'btn', href: yt }, icon('external'), 'Open on YouTube')));
+      h('a', { class: 'btn', href: yt, target: '_blank', rel: 'noopener' }, icon('external'), 'Open on YouTube')));
     return;
   }
   if (alive()) go(`/channel/${r.id}`, { replace: true });
@@ -397,9 +397,8 @@ function videoMenu(v, card) {
     '-',
     { icon: 'link', label: 'Copy link', run: () => (isOther(v.id) ? copyText(v.url || '', 'Link copied') : copyLink(v.id)) },
     isOther(v.id)
-      ? { icon: 'external', label: `Open on ${SITE_LABEL[siteOf(v.id)]}`, run: () => { if (v.url) location.href = v.url; } }
-      : { icon: 'external', label: 'Open on YouTube', run: () => { location.href = `https://www.youtube.com/watch?v=${v.id}`; } },
-    { icon: 'newTab', label: 'Open in another tab', run: () => window.open(`/watch?v=${v.id}`, '_blank', 'noopener') },
+      ? { icon: 'external', label: `Open on ${SITE_LABEL[siteOf(v.id)]}`, run: () => { if (v.url) window.open(v.url, '_blank', 'noopener'); } }
+      : { icon: 'external', label: 'Open on YouTube', run: () => window.open(`https://www.youtube.com/watch?v=${v.id}`, '_blank', 'noopener') },
   ];
   if (v.channelId && groupsOn() && subscribed(v.channelId)) {
     items.push('-', { icon: 'tag', label: 'Groups ▸', run: () => {
@@ -411,7 +410,7 @@ function videoMenu(v, card) {
     subscribed(v.channelId)
       ? { icon: 'userMinus', label: `Unsubscribe from ${v.channelName || 'this channel'}`, run: () => toggleSubscribe({ id: v.channelId, name: v.channelName || 'this channel', avatar: v.avatar }) }
       : { icon: 'userPlus', label: `Subscribe to ${v.channelName || 'this channel'}`, run: () => toggleSubscribe({ id: v.channelId, name: v.channelName || 'this channel', avatar: v.avatar }) },
-    { icon: 'block', label: `Don't show videos from ${v.channelName || 'this channel'}`, danger: true, run: () => blockChannel({ id: v.channelId, name: v.channelName, avatar: v.avatar }) });
+    { icon: 'block', label: subscribed(v.channelId) ? `Unsubscribe and block ${v.channelName || 'this channel'}` : `Don't show videos from ${v.channelName || 'this channel'}`, danger: true, run: () => blockChannel({ id: v.channelId, name: v.channelName, avatar: v.avatar }) });
   return items;
 }
 
@@ -440,16 +439,50 @@ async function copyText(link, done = 'Copied') {
   setTimeout(() => t.remove(), 15000);
 }
 
-async function blockChannel(c) {
-  const r = await api('/block', c);
-  S.blocked = r.blocked;
-  // A subscription still shows in Subscriptions (and on its own channel page).
+async function blockChannel(c, onUndo) {
+  // A followed channel is unsubscribed too (owner, Dec 3, 2026: blocking means being done with
+  // it); its groups are forgotten, and Undo puts back both the subscription and its groups.
   const sub = subscribed(c.id);
-  const p = location.pathname;
-  if (!sub || (p !== '/' && !p.startsWith('/channel/')))
-    document.querySelectorAll(`.card[data-channel="${CSS.escape(c.id)}"]`).forEach(el => el.remove());
-  toast(sub ? `${c.name || 'This channel'} is now hidden from Home, Up Next and search. It stays in your Subscriptions`
-    : `Videos from ${c.name || 'this channel'} will no longer be shown`, { label: 'Undo', run: async () => { S.blocked = (await api('/unblock', { id: c.id })).blocked; route(); } });
+  const r = await api('/block', sub ? { ...c, unsubscribe: true } : c);
+  S.blocked = r.blocked;
+  if (sub) {
+    S.subs = r.subscriptions;
+    drawRail(); markSubscribed();
+    document.dispatchEvent(new CustomEvent('subs-changed', { detail: c.id }));
+  }
+  document.querySelectorAll(`.card[data-channel="${CSS.escape(c.id)}"]`).forEach(el => el.remove());
+  const name = c.name || 'this channel';
+  toast(sub ? `Unsubscribed from ${name} and blocked it` : `Videos from ${name} will no longer be shown`, { label: 'Undo', run: async () => {
+    S.blocked = (await api('/unblock', { id: c.id })).blocked;
+    if (sub) {
+      S.subs = (await api('/subscribe', { ...c, groups: r.groups || [] })).subscriptions;
+      drawRail(); markSubscribed();
+      document.dispatchEvent(new CustomEvent('subs-changed', { detail: c.id }));
+    }
+    if (onUndo) onUndo(); else route();
+  } });
+}
+
+// Block / Unblock for one channel, as on the channel page. On the watch page (owner, Dec 3) Undo
+// and Unblock only redraw the button, so the video keeps playing.
+function blockButton(chan, inPlace) {
+  const isBlocked = () => S.blocked.some(b => b.id === chan.id);
+  const btn = h('button', { class: 'btn quiet fixed-w' });
+  lockWidth(btn, ['Unblock', 'Block'].map(w => () => btn.replaceChildren(icon('block'), w)));
+  // For a followed channel, Block asks first in the same spot (owner, Dec 3, 2026), like the
+  // quick playlist's ✕: "Unsubscribe and block? Yes | Cancel".
+  const wrap = h('span', { class: 'block-wrap' });
+  const draw = () => { btn.replaceChildren(icon('block'), isBlocked() ? 'Unblock' : 'Block'); wrap.replaceChildren(btn); };
+  const block = async () => { await blockChannel(chan, inPlace ? draw : undefined); draw(); };
+  draw();
+  btn.addEventListener('click', async () => {
+    if (isBlocked()) { S.blocked = (await api('/unblock', { id: chan.id })).blocked; toast(`${chan.name || 'This channel'} unblocked`); draw(); }
+    else if (subscribed(chan.id)) wrap.replaceChildren(h('span', { class: 'block-ask' }, 'Unsubscribe and block?'),
+      h('button', { class: 'btn danger', onclick: block }, 'Yes'),
+      h('button', { class: 'btn quiet', onclick: draw }, 'Cancel'));
+    else await block();
+  });
+  return wrap;
 }
 
 async function toggleSubscribe(c, btn) {
@@ -2054,6 +2087,63 @@ function loadYouTubeApi() {
   return ytApi;
 }
 
+// ----- fallback player (yt-dlp on the VM) -----
+// hls.js joins the picture and sound pieces the VM passes through (server/ytdlp.js). It is
+// loaded only when a video needs it. Returns the same few calls the page uses on YouTube's player.
+let hlsLib = null;
+function loadHls() {
+  if (hlsLib) return hlsLib;
+  hlsLib = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = '/assets/vendor/hls.min.js';
+    s.onload = () => window.Hls ? resolve(window.Hls) : reject(new Error('The player library did not load.'));
+    s.onerror = () => { hlsLib = null; reject(new Error('The player library could not be loaded from your VM.')); };
+    document.head.append(s);
+  });
+  return hlsLib;
+}
+
+async function ytdlpPlayer(box, id, { start = 0, autoplay = false, alive, playing, paused, ended }) {
+  const info = await api(`/stream/${id}`);   // a plain message if yt-dlp cannot find it
+  const Hls = await loadHls();
+  if (!alive()) throw new Error('');
+  const video = h('video', { controls: true, playsinline: true, preload: 'auto' });
+  const hls = new Hls({
+    enableWorker: false,          // the page's security rules allow no extra scripts
+    startPosition: start > 0 ? start : -1,
+    capLevelToPlayerSize: true,   // no 1080p into a small player; full screen picks it up
+    maxBufferLength: 30,          // about half a minute ahead, all in the browser's memory
+    backBufferLength: 30,
+  });
+  return new Promise((resolve, reject) => {
+    let ready = false;
+    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      if (S.settings.dataSaver) hls.autoLevelCapping = Math.max(0, hls.levels.findLastIndex(l => (l.height || 0) <= 480));
+      ready = true;
+      box.replaceChildren(video);
+      if (autoplay) video.play().catch(() => { /* the browser blocks sound until a click: the play button is there */ });
+      resolve({
+        getCurrentTime: () => video.currentTime,
+        getDuration: () => video.duration || info.duration || 0,
+        destroy: () => { hls.destroy(); video.removeAttribute('src'); video.load(); },
+        video,
+      });
+    });
+    hls.on(Hls.Events.ERROR, (e, d) => {
+      if (!d.fatal) return;
+      if (!ready) { hls.destroy(); reject(new Error(d.response?.code === 403 ? 'YouTube refused the video pieces.' : 'The video could not be loaded.')); return; }
+      // Mid-video: one try to pick up again, as players do after a network hiccup.
+      if (d.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
+      else if (d.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+    });
+    video.addEventListener('playing', playing);
+    video.addEventListener('pause', () => { if (!video.ended) paused(); });
+    video.addEventListener('ended', ended);
+    hls.loadSource(info.src);
+    hls.attachMedia(video);
+  });
+}
+
 async function viewWatch(view, alive, id, startAt, listId = '') {
   // Data saver keeps the player small (YouTube's Auto quality then tends to pick less),
   // without changing the saved Theater setting; the button still works for this video.
@@ -2123,7 +2213,7 @@ async function viewWatch(view, alive, id, startAt, listId = '') {
       h('div', { class: 'toolbar' },
         h('button', { class: 'btn', onclick: () => history.back() }, icon('back'), 'Back'),
         h('button', { class: 'btn', onclick: route }, icon('refresh'), 'Try again'),
-        h('a', { class: 'btn', href: `https://www.youtube.com/watch?v=${id}` }, icon('external'), 'Open on YouTube'))));
+        h('a', { class: 'btn', href: `https://www.youtube.com/watch?v=${id}`, target: '_blank', rel: 'noopener' }, icon('external'), 'Open on YouTube'))));
     return;
   }
   if (!alive()) return;
@@ -2143,7 +2233,40 @@ async function viewWatch(view, alive, id, startAt, listId = '') {
     else api('/progress', body).catch(() => {});
   };
   const fallback = msg => playerBox.replaceChildren(h('div', { class: 'fallback' }, h('p', {}, msg),
-    h('div', {}, h('a', { class: 'btn primary', href: `https://www.youtube.com/watch?v=${id}${resumeAt ? `&t=${resumeAt}s` : ''}` }, icon('external'), 'Watch on YouTube'))));
+    h('div', {}, h('a', { class: 'btn primary', href: `https://www.youtube.com/watch?v=${id}${resumeAt ? `&t=${resumeAt}s` : ''}`, target: '_blank', rel: 'noopener' }, icon('external'), 'Watch on YouTube'))));
+
+  // What happens when the video plays, pauses or ends; the same for YouTube's player and the
+  // fallback player.
+  const playing = () => {
+    if (!started) { started = true; send(false); }
+    clearInterval(saveTimer); saveTimer = setInterval(() => send(false), 10000);
+  };
+  const paused = () => { clearInterval(saveTimer); send(false); };
+  const ended = () => {
+    clearInterval(saveTimer); send(true);
+    if (S.settings.dataSaver) return;
+    if (listId === QUICK) { quickAdvance(id); return; }
+    if (listId) { playlistNext(listId, id).then(n => { if (n && alive()) go(`/watch?v=${n.id}&list=${encodeURIComponent(listId)}`); }); return; }
+    if (S.settings.autoplayNext && nextUp) go(`/watch?v=${nextUp.id}`);
+  };
+  const autoplay = !!(S.settings.autoplay || listId === QUICK);
+  // The uploader does not allow YouTube's player outside youtube.com: play it through yt-dlp
+  // on the VM instead (owner, Dec 4, 2026). If that fails too, the Watch on YouTube button.
+  const useFallback = async why => {
+    try { player?.destroy(); } catch { /* gone */ }
+    player = null;
+    // Two lines that explain the few seconds' wait (owner, Dec 4): why, then what happens now.
+    playerBox.replaceChildren(h('div', { class: 'fallback' }, h('p', { class: 'why' }, why),
+      h('p', { class: 'how' }, 'Falling back to yt-dlp on your VM to stream it\u2026')));
+    try {
+      player = await ytdlpPlayer(playerBox, id, { start: resumeAt, autoplay, alive, playing, paused, ended });
+      if (!alive()) return;
+      titleRow.querySelector('.player-tools').prepend(h('span', { class: 'via-ytdlp', title: `${why} It is streaming through yt-dlp on your VM instead.` }, 'yt-dlp'));
+    } catch (err) {
+      if (!alive()) return;
+      fallback(`${why} The fallback player could not play it either. ${err.message}`);
+    }
+  };
 
   if (w.upcoming) fallback('This video has not premiered yet.');
   // Not marked watched, so it shows normally once the channel opens it to everyone.
@@ -2155,26 +2278,19 @@ async function viewWatch(view, alive, id, startAt, listId = '') {
       player = new YT.Player('yt-player', {
         videoId: id,
         host: 'https://www.youtube.com',
-        playerVars: { autoplay: S.settings.autoplay || listId === QUICK ? 1 : 0, start: resumeAt, rel: 0, playsinline: 1, origin: location.origin, enablejsapi: 1 },
+        playerVars: { autoplay: autoplay ? 1 : 0, start: resumeAt, rel: 0, playsinline: 1, origin: location.origin, enablejsapi: 1 },
         events: {
           onStateChange: e => {
-            if (e.data === YT.PlayerState.PLAYING) {
-              if (!started) { started = true; send(false); }
-              clearInterval(saveTimer); saveTimer = setInterval(() => send(false), 10000);
-            } else if (e.data === YT.PlayerState.PAUSED) { clearInterval(saveTimer); send(false); }
-            else if (e.data === YT.PlayerState.ENDED) {
-              clearInterval(saveTimer); send(true);
-              if (S.settings.dataSaver) return;
-              if (listId === QUICK) { quickAdvance(id); return; }
-              if (listId) { playlistNext(listId, id).then(n => { if (n && alive()) go(`/watch?v=${n.id}&list=${encodeURIComponent(listId)}`); }); return; }
-              if (S.settings.autoplayNext && nextUp) go(`/watch?v=${nextUp.id}`);
-            }
+            if (e.data === YT.PlayerState.PLAYING) playing();
+            else if (e.data === YT.PlayerState.PAUSED) paused();
+            else if (e.data === YT.PlayerState.ENDED) ended();
           },
           onError: e => {
             const why = { 2: 'YouTube says this video link is not valid.', 5: 'This video cannot play in this player.', 100: 'This video was removed or made private.',
-              101: 'The uploader does not allow this video to play outside YouTube.', 150: 'The uploader does not allow this video to play outside YouTube.',
+              101: 'The uploader does not allow YouTube\u2019s embedded player for this video.', 150: 'The uploader does not allow YouTube\u2019s embedded player for this video.',
               152: 'YouTube refused to play this video here.', 153: 'YouTube refused to play this video here.' }[e.data] || 'This video could not play here.';
-            fallback(why);
+            if ([101, 150, 152, 153].includes(e.data)) useFallback(why);
+            else fallback(why);
           },
         },
       });
@@ -2223,11 +2339,11 @@ async function viewWatch(view, alive, id, startAt, listId = '') {
   document.addEventListener('subs-changed', onSubs);
   onLeave(() => document.removeEventListener('subs-changed', onSubs));
   // The group button left of Subscribe, the row lined up on the right (owner, Nov 28): it appears
-  // after subscribing without moving anything.
-  const actions = [tag, subBtn, saveBtn].filter(Boolean);
+  // after subscribing without moving anything. Block beside Subscribe, Save beside YouTube (owner, Dec 3).
+  const actions = [tag, subBtn, w.channelId ? blockButton(chan, true) : null, saveBtn].filter(Boolean);
+  // No Copy link button (owner, Dec 3): right-click the site button to copy its link.
   if (S.settings.showShareActions) actions.push(
-    h('button', { class: 'btn', onclick: () => copyLink(id) }, icon('link'), 'Copy link'),
-    h('a', { class: 'btn', href: `https://www.youtube.com/watch?v=${id}` }, icon('external'), 'YouTube'));
+    h('a', { class: 'btn', href: `https://www.youtube.com/watch?v=${id}`, target: '_blank', rel: 'noopener' }, icon('external'), 'YouTube'));
   actions.push(moreBtn);
 
   const parts = [
@@ -2347,7 +2463,7 @@ async function viewWatchSite(view, alive, id, listId = '') {
   titleH.textContent = title(w.title);
 
   if (w.upcoming) playerBox.append(h('div', { class: 'fallback' }, h('p', {}, 'This stream has not started yet.'),
-    w.url ? h('div', {}, h('a', { class: 'btn primary', href: w.url }, icon('external'), `Watch on ${label}`)) : null));
+    w.url ? h('div', {}, h('a', { class: 'btn primary', href: w.url, target: '_blank', rel: 'noopener' }, icon('external'), `Watch on ${label}`)) : null));
   else {
     playerBox.append(h('iframe', { src: w.player, title: w.title,
       allow: 'autoplay; fullscreen; picture-in-picture; encrypted-media', allowfullscreen: true }));
@@ -2377,10 +2493,11 @@ async function viewWatchSite(view, alive, id, listId = '') {
   const onSaved = e => { if (e.detail === id) drawSave(); };
   document.addEventListener('saved-changed', onSaved);
   onLeave(() => document.removeEventListener('saved-changed', onSaved));
+  // Block beside Subscribe, Save beside the site button (owner, Dec 3).
+  if (w.channelId) actions.push(blockButton({ id: w.channelId, name: w.channelName, avatar: w.avatar }, true));
   actions.push(saveBtn);
   if (S.settings.showShareActions && w.url) actions.push(
-    h('button', { class: 'btn', onclick: () => copyText(w.url, 'Link copied') }, icon('link'), 'Copy link'),
-    h('a', { class: 'btn', href: w.url }, icon('external'), label));
+    h('a', { class: 'btn', href: w.url, target: '_blank', rel: 'noopener' }, icon('external'), label));
   const moreBtn = h('button', { class: 'icon-btn', 'aria-label': 'More actions' }, icon('more'));
   moreBtn.addEventListener('click', e => { e.stopPropagation(); if (openMenu?.btn === moreBtn) { closeMenu(); return; } const r = moreBtn.getBoundingClientRect(); showMenu(videoMenu({ ...w, watched: true }, null), { x: r.right - 240, y: r.bottom + 4 }, moreBtn); });
   actions.push(moreBtn);
@@ -2407,7 +2524,7 @@ async function viewWatchSite(view, alive, id, listId = '') {
   if (S.settings.showComments && w.url) parts.push(h('div', { class: 'rumble-comments' },
     h('h2', {}, 'Comments'),
     h('p', { class: 'meta' }, `${label} doesn’t let this app read its comments, so they can only be read on ${label}.`),
-    h('a', { class: 'btn', href: w.url }, icon('external'), `Read the comments on ${label}`)));
+    h('a', { class: 'btn', href: w.url, target: '_blank', rel: 'noopener' }, icon('external'), `Read the comments on ${label}`)));
   info.replaceChildren(...parts.filter(Boolean));
 
   // Up Next: this channel's other recent videos, then your other channels' newest on the same site
@@ -2433,7 +2550,7 @@ async function viewSiteChannel(view, alive, id) {
     view.replaceChildren(h('div', { class: 'empty' }, h('h2', {}, 'This channel could not be opened'), h('p', {}, err.message),
       h('div', { class: 'toolbar' },
         h('button', { class: 'btn', onclick: route }, icon('refresh'), 'Try again'),
-        siteChannelUrl(id) ? h('a', { class: 'btn', href: siteChannelUrl(id) }, icon('external'), `Open on ${label}`) : null)));
+        siteChannelUrl(id) ? h('a', { class: 'btn', href: siteChannelUrl(id), target: '_blank', rel: 'noopener' }, icon('external'), `Open on ${label}`) : null)));
     return;
   }
   if (!alive()) return;
@@ -2443,19 +2560,13 @@ async function viewSiteChannel(view, alive, id) {
   subBtn.dataset.keep = 'fixed-w';
   setSubBtn(subBtn, chan);
   lockSubWidth(subBtn, chan);
-  const blockBtn = h('button', { class: 'btn quiet fixed-w' }, icon('block'), S.blocked.some(b => b.id === id) ? 'Unblock' : 'Block');
-  lockWidth(blockBtn, ['Unblock', 'Block'].map(w => () => blockBtn.replaceChildren(icon('block'), w)));
-  blockBtn.addEventListener('click', async () => {
-    if (S.blocked.some(b => b.id === id)) { S.blocked = (await api('/unblock', { id })).blocked; toast(`${c.name} unblocked`); }
-    else await blockChannel(chan);
-    blockBtn.replaceChildren(icon('block'), S.blocked.some(b => b.id === id) ? 'Unblock' : 'Block');
-  });
+  const blockBtn = blockButton(chan, false);
   const tag = groupsOn() ? groupTag(c.id, c.name) : null;
   if (tag) { tag.classList.add('big'); tag.classList.toggle('keep-space', !subscribed(c.id)); }
   const onSubs = e => { if (e.detail !== c.id) return; setSubBtn(subBtn, chan); if (tag) { tag.classList.toggle('keep-space', !subscribed(c.id)); fillTag(tag); if (!subscribed(c.id) && openMenu?.btn === tag) closeMenu(); } };
   document.addEventListener('subs-changed', onSubs);
   onLeave(() => document.removeEventListener('subs-changed', onSubs));
-  const siteBtn = c.url ? h('a', { class: 'btn', href: c.url }, icon('external'), label) : null;
+  const siteBtn = c.url ? h('a', { class: 'btn', href: c.url, target: '_blank', rel: 'noopener' }, icon('external'), label) : null;
 
   const seen = new Set();
   const prep = list => list.filter(v => !seen.has(v.id) && seen.add(v.id)).map(v => ({ ...v, channelId: c.id, channelName: c.name, avatar: '' }));
@@ -2642,13 +2753,7 @@ async function viewChannel(view, alive, id) {
   subBtn.dataset.keep = 'fixed-w';
   setSubBtn(subBtn, chan);
   lockSubWidth(subBtn, chan);
-  const blockBtn = h('button', { class: 'btn quiet fixed-w' }, icon('block'), isBlocked ? 'Unblock' : 'Block');
-  lockWidth(blockBtn, ['Unblock', 'Block'].map(t => () => blockBtn.replaceChildren(icon('block'), t)));
-  blockBtn.addEventListener('click', async () => {
-    if (S.blocked.some(b => b.id === id)) { S.blocked = (await api('/unblock', { id })).blocked; toast(`${c.name} unblocked`); }
-    else await blockChannel(chan);
-    blockBtn.replaceChildren(icon('block'), S.blocked.some(b => b.id === id) ? 'Unblock' : 'Block');
-  });
+  const blockBtn = blockButton(chan, false);
   // With groups on, the channel's groups right after Subscribed, as on the watch page, so a
   // channel can be subscribed and sorted into a group without leaving its page (owner, Nov 27).
   const tag = groupsOn() ? groupTag(c.id, c.name) : null;
@@ -3488,14 +3593,14 @@ function viewSettings(view) {
       sw('showViews', 'View counts'),
       sw('showSubscribers', 'Subscriber counts'),
       sw('showLikes', 'Like counts', 'Shown on videos and on comments.'),
-      sw('showShareActions', 'Copy link and YouTube buttons'),
+      sw('showShareActions', 'Site button on the watch page', 'The YouTube, Rumble, Odysee or BitChute button beside Save. Right-click it to copy the video’s link.'),
       sw('showDescription', 'Video descriptions'),
       sw('showComments', 'Comments'),
       sw('showUpNext', 'Up Next suggestions'),
       sw('showLiveChat', 'Live chat', 'Shows YouTube’s chat beside a live stream. Some channels turn their chat off.'),
       sw('showLive', 'Live streams'),
       sw('showUpcoming', 'Upcoming premieres'),
-      sw('showMembersOnly', 'Members-only videos', 'Videos that only a channel’s paying members can watch, which YouTube marks “Members only” or “Members first”. Channel pages still list them, with a MEMBERS label.'),
+      sw('showMembersOnly', 'Members-only videos', 'Videos that only a channel’s paying members can watch, which YouTube marks “Members only” or “Members first”. When this is off, they are hidden everywhere, channel pages and playlists included.'),
       sw('showShorts', 'Shorts', 'Shows Shorts in Home, Up Next and search, and the Shorts tab on channel pages.')),
     section('Blocked channels', 'Videos from these channels are hidden in Home, Up Next and search. A channel you subscribe to still shows in Subscriptions. To block another channel, use the ⋮ menu on any of its videos.', blockedChips),
     section('Hide videos whose titles contain', 'Videos whose titles contain one of these words are hidden everywhere, Subscriptions included. To add several words at once, separate them with commas.',
